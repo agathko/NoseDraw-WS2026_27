@@ -49,7 +49,7 @@
       <section class="ctl">
         <p class="ctl-title"><span class="num">2</span> Change color</p>
         <label class="opt" data-live="color"><input type="checkbox" name="color" />
-          <span><b>Point at your room</b><small>Stretch out your index finger — the picker appears at your fingertip. Hold 1.5 s → that color is locked in.</small></span><i class="led">LIVE</i></label>
+          <span><b>Point at your room</b><small>Stretch out your index finger — the picker appears a little beyond your fingertip. Hold 1.5 s → that color is locked in.</small></span><i class="led">LIVE</i></label>
         <div class="color-now">
           <span id="lab-color"></span>
           <span><small>Current color</small><b id="lab-color-hex">Black (default)</b></span>
@@ -60,13 +60,13 @@
       <section class="ctl">
         <p class="ctl-title"><span class="num">3</span> Fill an area</p>
         <label class="opt" data-live="fill"><input type="checkbox" name="fill" />
-          <span><b>Stick your tongue out</b><small>Pen on and your nose inside a closed shape: stick your tongue out briefly → the shape is filled with a random color right away.</small></span><i class="led">LIVE</i></label>
+          <span><b>Stick your tongue out</b><small>Pen on and your nose inside a closed shape: open your mouth a little and stick your tongue out (~0.4 s) → the shape is filled with a random color.</small></span><i class="led">LIVE</i></label>
       </section>
 
       <section class="ctl">
         <p class="ctl-title"><span class="num">4</span> Erase</p>
         <label class="opt" data-live="eat"><input type="checkbox" name="eat" />
-          <span><b>4a · Eat your drawing</b><small>One real bite (mouth wide open → closed) = eraser. Then big bites = big holes, small bites = small. Tap nose = pen.</small></span><i class="led">LIVE</i></label>
+          <span><b>4a · Eat your drawing</b><small>Chew "mampf mampf" (two quick bites) = eraser. Keep chewing — big bites = big holes. Mouth calm again = pen, open slightly to draw.</small></span><i class="led">LIVE</i></label>
         <label class="opt" data-live="wipe"><input type="checkbox" name="wipe" />
           <span><b>4b · Palm eraser</b><small>Raise your hand, palm to the camera = eraser right away (medium size). Keeps erasing even when you move fast.</small></span><i class="led">LIVE</i></label>
       </section>
@@ -78,9 +78,7 @@
         <label class="opt" data-live="push"><input type="checkbox" name="push" />
           <span><b>5b · Push it away</b><small>Hold the side of your hand to the camera — the hint appears — and push across the screen.</small></span><i class="led">LIVE</i></label>
         <label class="opt" data-live="coverEyes"><input type="checkbox" name="coverEyes" />
-          <span><b>5c · Cover your eyes</b><small>Cover your eyes with both hands, one hand or your whole face: the screen fades to black and everything is gone. Show your eyes to continue.</small></span><i class="led">LIVE</i></label>
-        <label class="opt" data-live="blow"><input type="checkbox" name="blow" />
-          <span><b>5d · Blow it away</b><small>Purse your lips and blow (puffed cheeks or leaning in help) — the drawing is blown off the screen.</small></span><i class="led">LIVE</i></label>
+          <span><b>5c · Cover your eyes</b><small>Cover your eyes with both hands, one hand or your whole face: the screen fades to black and everything is gone. Show your eyes — it sparkles back in.</small></span><i class="led">LIVE</i></label>
         <p class="lab-hint">Cleared by mistake? Press Z to bring it back.</p>
       </section>
 
@@ -92,6 +90,12 @@
           <span><b>6b · Two thumbs up</b><small>Both thumbs up at the same time.</small></span><i class="led">LIVE</i></label>
         <label class="opt" data-live="submitOk"><input type="checkbox" name="submitOk" />
           <span><b>6c · OK sign</b><small>Thumb and index finger make a circle, the other fingers up.</small></span><i class="led">LIVE</i></label>
+      </section>
+
+      <section class="ctl">
+        <p class="ctl-title"><span class="num">7</span> Move your drawing</p>
+        <label class="opt" data-live="blow"><input type="checkbox" name="blow" />
+          <span><b>Blow it</b><small>Purse your lips and hold the pose a moment, then keep blowing — the drawing drifts where you blow (turn or nod your head to steer, straight ahead = up).</small></span><i class="led">LIVE</i></label>
       </section>
 
       <h2>Sound</h2>
@@ -115,7 +119,7 @@
 
       <h2>Experimental</h2>
       <label class="opt" data-live="texture"><input type="checkbox" name="texture" />
-        <span><b>🖼️ Texture brush</b><small>Like color picking, but you pick a piece of your room: point and hold 1.5 s, open your mouth to make the area bigger. Then you paint with it. (Uses the pointing gesture instead of 2.)</small></span><i class="led">LIVE</i></label>
+        <span><b>🖼️ Texture brush</b><small>Like color picking, but you pick a piece of your room: point and hold 1.5 s, open your mouth to make the area bigger. The square stays clear of your hand, so your finger is never in it. Then you paint with it. (Uses the pointing gesture instead of 2.)</small></span><i class="led">LIVE</i></label>
 
       <h2>Display</h2>
       <label class="opt"><input type="checkbox" name="toolIcon" />

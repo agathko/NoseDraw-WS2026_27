@@ -16,7 +16,8 @@ const CFG = {
     color: false,                                     // 2  point at your room
     fill: false,                                      // 3  tongue fill
     eat: false, wipe: false,                          // 4  erase (a | b)
-    tongueClear: false, push: false, coverEyes: false, blow: false, // 5 clear all (a | b | c | d)
+    tongueClear: false, push: false, coverEyes: false, // 5 clear all (a | b | c)
+    blow: false,                                      // 7  blow to move your drawing
     submitOne: false, submitTwo: false, submitOk: false, // 6 submit (a | b | c)
     soundPlay: false, soundScratch: false,            // stroke sound (a | b)
     wink: false, smile: false, p2: false, wiggle: false, // gimmicks
@@ -29,6 +30,8 @@ const CFG = {
 
   // 1a · open mouth to draw — but not while talking
   drawOpen: 0.14, drawHold: 280,
+  drawCloseGap: 0.06, drawCloseMs: 120,   // stop only when clearly closed for a moment (head turns make the value dip)
+  faceLoseMs: 300,         // a short tracking gap (fast head turn) doesn't cut the stroke
   talkMaxOpen: 350, talkCycles: 2, talkWindow: 1500, talkPause: 900,
   // 1b · tap your nose
   touchRatio: 0.38, touchHoldMs: 150, touchReleaseMs: 400, touchCooldown: 900,
@@ -36,17 +39,26 @@ const CFG = {
 
   // 2 · point at your room (also used by the texture brush)
   pickHold: 1500, pickMoveTol: 0.04, pickMinFaceDist: 1.2,
-  pickReach: 0.18,         // sample point just beyond the fingertip (share of the finger length)
+  pickReach: 0.5,          // sample point a bit beyond the fingertip (share of the finger length)
+  handConf: 0.35,          // hand tracking: lower confidence = keeps fast / blurry hands
 
-  // tongue (3 + 5a): newly pink/red spots around the mouth compared with your closed mouth
-  tongueThr: 0.45, tongueGain: 0.14, tongueDebounce: 150, tonguePixels: true,
+  // tongue (3 + 5a): MediaPipe can't see tongues, so it's found by its color in two spots —
+  // just below the lower lip and inside the open mouth — compared with your own cheeks
+  tongueRedRatio: 1.18,    // red/green must be this much higher than on your cheeks…
+  tongueSat: 35,           // …and clearly colored (not white teeth / grey)
+  tongueBelowShare: 0.22,  // share of the spot below the lip that must be pink-red for a full score
+  tongueInsideShare: 0.45, // same for the inside of the mouth
+  tongueThr: 0.5, tongueDebounce: 400, tonguePixels: true,
+  tongueMouthOpen: 0.05,   // the mouth must be at least a little open
   clearHold: 3000,         // 5a: tongue out this long = clear all (a short tongue = fill)
   clearShowAfter: 400,     // the clear ring appears after this long
 
   // 4a · eat your drawing: ONE deliberate bite switches to the eraser
-  eatCycles: 1, eatOpen: 0.35, eatClose: 0.10, eatMinOpen: 80, eatMaxOpen: 600, eatMaxGap: 900, eatWindow: 2000,
-  eraserGrace: 400,
-  biteOpen: 0.22, biteClose: 0.10, eraserMin: 10, eraserMax: 95,
+  // "mampf mampf": two quick chews in a row = eraser; mouth calm again = back to the pen
+  eatCycles: 2, eatOpen: 0.2, eatClose: 0.1, eatMinOpen: 60, eatMaxOpen: 500, eatMaxGap: 700, eatWindow: 1600,
+  eatIdle: 1200,           // no chewing for this long (mouth closed) → back to the pen
+  eraserGrace: 250,
+  biteOpen: 0.16, biteClose: 0.09, eraserMin: 10, eraserMax: 95,
 
   // 4b · palm facing the camera = eraser right away, fixed medium size
   palmHold: 40, palmLose: 700,   // keeps erasing through short tracking gaps (fast hand moves)
@@ -60,8 +72,11 @@ const CFG = {
   coverDist: 0.9,          // hand center within this many face widths of the eyes
   coverOne: 0.5,           // one big hand right on the eyes also counts
   coverHold: 250,
-  // 5d · blow it away: pursed lips (+ puffed cheeks / leaning forward help)
-  blowThr: 0.55, blowHold: 400,
+  // 7 · blow to move the drawing: hold pursed lips a moment, the drawing drifts where you blow
+  blowLips: 0.45,          // pucker / funnel
+  blowHold: 500,           // hold the pose this long first (so drawing never triggers it)
+  blowSpeed: 3,            // px per frame
+  blowDir: 0.07,           // head turn/nod needed to steer; less = the drawing drifts up
 
   // 6 · submit: hold the gesture this long
   submitHold: 800,
@@ -79,7 +94,7 @@ const CFG = {
 };
 const FT = CFG.features;
 const GROUPS = {               // only one per group can be on
-  start: ["mouthDraw", "tapDraw"], erase: ["eat", "wipe"], clear: ["tongueClear", "push", "coverEyes", "blow"],
+  start: ["mouthDraw", "tapDraw"], erase: ["eat", "wipe"], clear: ["tongueClear", "push", "coverEyes"],
   submit: ["submitOne", "submitTwo", "submitOk"], sound: ["soundPlay", "soundScratch"],
   point: ["color", "texture"],  // both use pointing at the room
 };
@@ -114,14 +129,15 @@ const S = {
   palm: { on: false, seenSince: 0, lastSeen: 0, x: null, y: null, wipe: null, ratio: 0 },
   push: { x0: null, t0: 0, dir: 0, p: 0, x: 0, y: 0, last: 0, seen: false },
   cover: { since: 0, black: false, p: 0, nearAt: 0 },
-  blow: { since: 0, p: 0, fw: [] },
+  blow: { since: 0, p: 0, active: false, shift: null, pitch0: null, dir: { x: 0, y: -1 }, lastGlitter: 0 },
   submit: { since: 0, p: 0 },
   wink: { side: 0, since: 0, last: 0, idx: -1 },
   smile: 0, teeth: 0, smileSince: 0, rainbowUntil: 0, lastTwinkle: 0,
   magic: { e: [0, 0], prev: [null, null], since: 0, last: 0, on: false, frame: 0, frameAt: 0 },
   sound: { lastNote: 0, dist: 0, last: null },
   uiPtr: { el: null, start: 0, p: 0, pos: null },
-  head: { yaw: 0, roll: 0 },
+  head: { yaw: 0, roll: 0, pitch: 0 },
+  faceLostAt: 0,
   bs: {}, log: [],
 };
 const actions = [];
@@ -146,6 +162,7 @@ function flash(name) {
   el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash");
 }
 const fx = new OneEuro(), fy = new OneEuro(), mfx = new OneEuro(), mfy = new OneEuro();
+const pfx = new OneEuro(), pfy = new OneEuro(), tfx = new OneEuro(), tfy = new OneEuro();   // fingertip + picker
 function toScreen(mx, y) {
   const vw = video.videoWidth || 1280, vh = video.videoHeight || 720, s = Math.max(W / vw, H / vh);
   return { x: (W - vw * s) / 2 + mx * vw * s, y: (H - vh * s) / 2 + y * vh * s };
@@ -239,6 +256,8 @@ function drawAction(ctx, a) {
   } else if (a.type === "wipe") {
     ctx.save(); ctx.globalCompositeOperation = "destination-out"; ctx.lineCap = ctx.lineJoin = "round";
     a.pts.forEach((p, i) => drawWipeSegment(ctx, a.pts, i)); ctx.restore();
+  } else if (a.type === "shift") {
+    if (ctx === actx) shiftCanvas(a.dx, a.dy);
   } else if (a.type === "fill") {
     const o = S.magic.on ? (S.magic.frame - 1) * 0.9 : 0;
     ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalCompositeOperation = "destination-over";
@@ -414,6 +433,7 @@ const eraserRadius = (j) => lerp(CFG.eraserMin, CFG.eraserMax, clamp((j - CFG.bi
 function setTool(t) {
   if (S.palm.on && t !== "palm") endPalm(true);
   S.tool = t; endStroke(); S.bite.open = false;
+  Object.assign(S.mouthDraw, { open: false, quick: [], talkUntil: 0 });   // a new stroke needs a new mouth opening
   S.eraserSince = performance.now(); S.eat.cycles = []; S.eat.open = false;
   flash(t === "pen" ? "pen" : "eraser");
 }
@@ -448,7 +468,6 @@ function clearAll(how, dir = 1) {
   rainbowStrokes.clear();
   redrawAll(); flash("clear");
   if (how === "push") { sfx.whoosh(); toast("👋 Pushed away — canvas cleared (Z = bring it back)"); }
-  else if (how === "blow") { sfx.blow(); toast("🌬️ Blown away — canvas cleared (Z = bring it back)"); for (let i = 0; i < 40; i++) addSparkle(S.mouth.x + Math.random() * W * 0.5, S.mouth.y + (Math.random() - 0.5) * H * 0.4, 16); }
   else if (how === "eyes") sfx.blackout();
   else { sfx.gulp(); toast("👅 Gulp! Canvas cleared (Z = bring it back)"); }
   if (S.tool !== "pen") setTool("pen");
@@ -459,8 +478,8 @@ function clearAll(how, dir = 1) {
 const ear = (f, up, low, a, b) => Math.hypot(f[up].x - f[low].x, f[up].y - f[low].y) / (Math.hypot(f[a].x - f[b].x, f[a].y - f[b].y) || 1e-3);
 function processFace(det, now) {
   const f = det.faceLm;
-  if (!f) { S.faceVisible = false; S.faceLm = null; endStroke(); return null; }
-  S.faceVisible = true; S.faceLm = f;
+  if (!f) { S.faceVisible = false; S.faceLm = null; S.faceLostAt ||= now; return null; }
+  S.faceVisible = true; S.faceLm = f; S.faceLostAt = 0;
   const L = (i) => ({ x: 1 - f[i].x, y: f[i].y });
   const nose = L(1), eL = L(234), eR = L(454);
   const faceW = Math.hypot(eL.x - eR.x, eL.y - eR.y); S.faceW = faceW;
@@ -469,7 +488,15 @@ function processFace(det, now) {
   S.head.roll = Math.atan2(eb.y - ea.y, eb.x - ea.x);
   S.eyes = { x: (ea.x + eb.x) / 2, y: (ea.y + eb.y) / 2, fw: faceW * (video.videoWidth || 1280) * videoScale() };
   S.bs = det.bs;
-  S.jaw = det.bs.jawOpen ?? 0;
+  // mouth opening: MediaPipe's jawOpen dips when the head turns or nods, so the 3D lip gap
+  // (relative to the face height, rotation-independent) is used as well
+  const VW = video.videoWidth || 1280, VH = video.videoHeight || 720;
+  const P3 = (i) => [f[i].x * VW, f[i].y * VH, (f[i].z || 0) * VW];
+  const d3 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  const gap = d3(P3(13), P3(14)) / (d3(P3(10), P3(152)) || 1);
+  S.mouthGeo = clamp((gap - 0.015) / 0.22) * CFG.jawMax;
+  S.jaw = Math.max(det.bs.jawOpen ?? 0, S.mouthGeo);
+  S.head.pitch = (nose.y - (L(33).y + L(263).y) / 2) / (Math.hypot(L(10).x - L(152).x, L(10).y - L(152).y) || 1);
   S.smile = ((S.bs.mouthSmileLeft ?? 0) + (S.bs.mouthSmileRight ?? 0)) / 2;
   S.earL = ear(f, 159, 145, 33, 133); S.earR = ear(f, 386, 374, 263, 362);
   const j0 = FT.mouthDraw ? CFG.drawOpen : CFG.jawMin;
@@ -491,10 +518,15 @@ function processFace(det, now) {
 /* ============================================================ 1 · start drawing */
 function processMouthDraw(now) {
   const m = S.mouthDraw;
-  if (!m.open && S.jaw > CFG.drawOpen) { m.open = true; m.openAt = now; }
-  else if (m.open && S.jaw < CFG.drawOpen - 0.04) {
-    m.open = false;
-    if (now - m.openAt < CFG.talkMaxOpen) m.quick.push(m.openAt);
+  if (!m.open && S.jaw > CFG.drawOpen) { m.open = true; m.openAt = now; m.closeSince = 0; }
+  else if (m.open) {
+    if (S.jaw < CFG.drawOpen - CFG.drawCloseGap) {
+      m.closeSince ||= now;
+      if (now - m.closeSince >= CFG.drawCloseMs) {
+        m.open = false;
+        if (m.closeSince - m.openAt < CFG.talkMaxOpen) m.quick.push(m.openAt);
+      }
+    } else m.closeSince = 0;
   }
   m.quick = m.quick.filter((t) => now - t < CFG.talkWindow);
   if (m.quick.length >= CFG.talkCycles) {
@@ -531,18 +563,44 @@ function processPicker(fi, now) {
   const pk = S.picker, texMode = FT.texture;
   const h = S.handsLm.find((hh) => isPickPointer(hh) && fingerDist(hh, fi) > CFG.pickMinFaceDist);
   if (!h) {
-    pk.active = false; pk.p = 0; pk.lostAt ||= now;
+    pk.lostAt ||= now;
+    if (now - pk.lostAt > 200) { pk.active = false; pk.p = 0; }          // ride out one or two lost frames
     if (now - pk.lostAt > 350) { pk.latched = false; pk.anchor = null; pk.rgb = null; }
     return;
   }
   pk.lostAt = 0;
-  const { sx, sy, rgb } = pickerSample(video, h, CFG.pickReach);
-  pk.sx = sx; pk.sy = sy;
-  pk.rgb = pk.rgb ? pk.rgb.map((v, i) => lerp(v, rgb[i], 0.35)) : rgb;
-  pk.tip = toScreen(1 - h[8].x, h[8].y);
-  pk.pos = toScreen(1 - sx / video.videoWidth, sy / video.videoHeight);
+  const vw = video.videoWidth, vh = video.videoHeight;
+  // smoothed fingertip and finger direction (video pixels)
+  const tip = { x: tfx.filter(h[8].x * vw, now), y: tfy.filter(h[8].y * vh, now) };
+  const base = { x: h[5].x * vw, y: h[5].y * vh };
+  const len = Math.hypot(tip.x - base.x, tip.y - base.y) || 1, ux = (tip.x - base.x) / len, uy = (tip.y - base.y) / len;
   // texture: the square you pick grows when you open your mouth
   pk.box = lerp(pk.box || CFG.texMin, CFG.texMin + clamp((S.jaw - CFG.jawMin) / (CFG.jawMax - CFG.jawMin)) * (CFG.texMax - CFG.texMin), 0.3);
+  let sx, sy;
+  if (texMode) {
+    // the square sits beyond the fingertip and is pushed further until it doesn't touch the hand,
+    // so your own finger never ends up in the texture
+    const side = Math.max(16, pk.box * vw), half = side / 2;
+    const xs = h.map((p) => p.x * vw), ys = h.map((p) => p.y * vh), pad = len * 0.12;
+    const hb = { x0: Math.min(...xs) - pad, x1: Math.max(...xs) + pad, y0: Math.min(...ys) - pad, y1: Math.max(...ys) + pad };
+    let dist = half * 1.42 + len * 0.3;
+    for (let i = 0; i < 12; i++) {
+      sx = tip.x + ux * dist; sy = tip.y + uy * dist;
+      const hit = sx + half > hb.x0 && sx - half < hb.x1 && sy + half > hb.y0 && sy - half < hb.y1;
+      if (!hit) break;
+      dist += len * 0.25;
+    }
+    sx = clamp(sx, half, vw - half); sy = clamp(sy, half, vh - half);
+    pk.rgb = [255, 255, 255];
+  } else {
+    sx = clamp(tip.x + ux * len * CFG.pickReach, 4, vw - 4); sy = clamp(tip.y + uy * len * CFG.pickReach, 4, vh - 4);
+    const { rgb } = pickerSample(video, h, CFG.pickReach);
+    pk.rgb = pk.rgb ? pk.rgb.map((v, i) => lerp(v, rgb[i], 0.35)) : rgb;
+  }
+  sx = pfx.filter(sx, now); sy = pfy.filter(sy, now);
+  pk.sx = sx; pk.sy = sy;
+  pk.tip = toScreen(1 - tip.x / vw, tip.y / vh);
+  pk.pos = toScreen(1 - sx / vw, sy / vh);
   if (!pk.active) { pk.active = true; endStroke(); }
   const tol = CFG.pickMoveTol * Math.min(W, H);
   const moved = pk.anchor ? Math.hypot(pk.pos.x - pk.anchor.x, pk.pos.y - pk.anchor.y) : Infinity;
@@ -593,38 +651,45 @@ function skinRef(f, mw) {
 }
 
 /* ============================================================ 3 + 5a · tongue */
+// share of really pink-red pixels in a box (normalized, un-mirrored video coords), compared with your cheeks
+function pinkShare(x0, y0, x1, y1, sk) {
+  if (x1 - x0 < 0.002 || y1 - y0 < 0.002) return 0;
+  const d = sampleBox(x0, y0, x1, y1);
+  let n = 0;
+  for (let k = 0; k < d.length; k += 4) {
+    const r = d[k], g = d[k + 1], b = d[k + 2], br = (r + g + b) / 3, sat = Math.max(r, g, b) - Math.min(r, g, b);
+    // pink-red: redder than your cheeks, clearly colored (not white teeth), not dark (not the mouth cavity)
+    if (r / (g + 1) > sk.rg * CFG.tongueRedRatio && r > b * 1.05 && sat > CFG.tongueSat && br > sk.bright * 0.5 && br < 248) n++;
+  }
+  return n / (d.length / 4);
+}
 function tongueSample(f) {
-  const t = S.tongue;
   const xa = Math.min(f[61].x, f[291].x), xb = Math.max(f[61].x, f[291].x), mw = xb - xa;
   const sk = skinRef(f, mw);
-  const top = f[13].y, low = f[17].y + (f[152].y - f[17].y) * 0.6;
-  const d = sampleBox(xa - mw * 0.3, top, xb + mw * 0.3, low);
-  const N = G * G, red = new Uint8Array(N);
-  for (let k = 0; k < N; k++) {
-    const r = d[k * 4], g = d[k * 4 + 1], b = d[k * 4 + 2], br = (r + g + b) / 3;
-    red[k] = r / (g + 1) > sk.rg * 1.15 && br > sk.bright * 0.45 && br < 250 ? 1 : 0;
-  }
-  if (!t.map) t.map = Float32Array.from(red);
-  let hits = 0, sx = 0;
-  for (let k = 0; k < N; k++) if (red[k] && t.map[k] < 0.4) { hits++; sx += (k % G) / (G - 1) * 2 - 1; }
-  const pix = S.jaw < 0.55 ? clamp(hits / N / CFG.tongueGain) : 0;
-  const score = Math.max(S.bs.tongueOut ?? 0, CFG.tonguePixels ? pix : 0);
-  if (S.jaw < 0.12 && !t.out && score < CFG.tongueThr * 0.5) for (let k = 0; k < N; k++) t.map[k] = lerp(t.map[k], red[k], 0.05);
-  return { score, x: hits > 6 ? -sx / hits : 0 };
+  // 1) just below the lower lip
+  const below = pinkShare(xa + mw * 0.22, f[17].y, xb - mw * 0.22, f[17].y + (f[152].y - f[17].y) * 0.45, sk);
+  // 2) inside the open mouth (between the inner lips) — not when it's wide open (your resting tongue would count)
+  // only the middle of the gap, so the lips themselves never count
+  const ya = Math.min(f[13].y, f[14].y), yb = Math.max(f[13].y, f[14].y), gp = yb - ya;
+  const inside = S.jaw < 0.4 && gp > mw * 0.08 ? pinkShare(xa + mw * 0.25, ya + gp * 0.25, xb - mw * 0.25, yb - gp * 0.25, sk) : 0;
+  S.tongue.below = below; S.tongue.inside = inside;
+  const open = S.jaw > CFG.tongueMouthOpen;                 // the mouth is at least a little open
+  const pix = open ? clamp(Math.max(below / CFG.tongueBelowShare, inside / CFG.tongueInsideShare)) : 0;
+  return { score: Math.max(open ? S.bs.tongueOut ?? 0 : 0, CFG.tonguePixels ? pix : 0) };
 }
 function processTongue(now) {
   const t = S.tongue;
   if (!FT.fill && !FT.tongueClear) { t.out = false; t.score = 0; return; }
-  const smp = S.faceLm ? tongueSample(S.faceLm) : { score: 0, x: 0 };
-  t.score = smp.score;
+  t.score = S.faceLm ? tongueSample(S.faceLm).score : 0;
   if (t.score > CFG.tongueThr) t.seenSince ||= now; else t.seenSince = 0;
+  // must hold ~0.4 s, so a short flicker never counts
   if (!t.out && t.seenSince && now - t.seenSince >= CFG.tongueDebounce) {
     Object.assign(t, { out: true, start: now, anchor: { ...S.cursor }, filled: false, clearP: 0 });
     // 3 · tongue out while the pen is active and your nose is inside a closed shape → fill it right away
     const penActive = S.tool === "pen" && (FT.mouthDraw || S.penOn);
     if (FT.fill && penActive) { t.filled = floodFill(t.anchor.x, t.anchor.y, true); }
-    trimStrokeSince(now - 200);
-  } else if (t.out && t.score < CFG.tongueThr * 0.7) { t.out = false; t.clearP = 0; }
+    trimStrokeSince(now - CFG.tongueDebounce - 100);
+  } else if (t.out && t.score < CFG.tongueThr * 0.6) { t.out = false; t.clearP = 0; }
   if (!t.out) return;
   // 5a · keep the tongue out for 3 s → clear everything
   if (FT.tongueClear) {
@@ -634,8 +699,16 @@ function processTongue(now) {
 }
 
 /* ============================================================ 4a · eat your drawing */
+// "mampf mampf": two quick chews → eraser; keep chewing to erase; mouth calm again → back to the pen
 function processEat(now) {
   const c = S.eat;
+  if (S.jaw > CFG.eatClose + 0.03) c.lastMove = now;           // the mouth is moving / open
+  if (S.tool === "eraser") {
+    if (now - (c.lastMove || 0) > CFG.eatIdle && now - S.eraserSince > CFG.eatIdle) {
+      setTool("pen"); sfx.ping(); toast("✏️ Mouth calm — pen ready again");
+    }
+    return;
+  }
   if (S.tool !== "pen") { c.open = false; c.cycles = []; return; }
   if (!c.open && S.jaw > CFG.eatOpen) {
     if (c.cycles.length && now - c.lastClose > CFG.eatMaxGap) c.cycles = [];
@@ -647,9 +720,9 @@ function processEat(now) {
   }
   c.cycles = c.cycles.filter((t) => now - t < CFG.eatWindow);
   if (c.cycles.length >= CFG.eatCycles) {
-    trimStrokeSince(c.cycles[0] - 150);
-    c.cycles = []; setTool("eraser"); sfx.chomp();
-    toast("😋 Eraser — keep eating! Big bites = big holes · tap nose = pen");
+    trimStrokeSince(c.cycles[0] - 150);                       // the chewing itself doesn't draw
+    c.cycles = []; c.lastMove = now; setTool("eraser"); sfx.chomp();
+    toast("😋 Mampf mampf! Keep chewing to erase · stop = pen");
   }
 }
 function processBite() {
@@ -744,31 +817,64 @@ function processCover(now) {
     cv.since = 0; cv.p = 0;
     if (cv.black && S.faceVisible && Math.max(S.bs.eyeBlinkLeft ?? 0, S.bs.eyeBlinkRight ?? 0) < 0.6) {
       cv.black = false; $("#blackout").classList.remove("on");
+      for (let i = 0; i < 90; i++) addSparkle(Math.random() * W, Math.random() * H, 30);   // sparkle as it fades in
+      sfx.sparkle();
       toast(cv.cleared ? "🙈 Peekaboo — canvas cleared (Z = bring it back)" : "🙈 Peekaboo");
     }
   }
 }
 
-/* ============================================================ 5d · blow it away */
+/* ============================================================ 7 · blow to move your drawing */
+const shiftCv = document.createElement("canvas");
+function shiftCanvas(dx, dy) {        // move what's on the canvas by dx/dy (CSS px)
+  const dpr = devicePixelRatio || 1;
+  if (shiftCv.width !== art.width || shiftCv.height !== art.height) { shiftCv.width = art.width; shiftCv.height = art.height; }
+  const sc = shiftCv.getContext("2d"); sc.clearRect(0, 0, shiftCv.width, shiftCv.height); sc.drawImage(art, 0, 0);
+  actx.save(); actx.setTransform(1, 0, 0, 1, 0, 0); actx.clearRect(0, 0, art.width, art.height);
+  actx.drawImage(shiftCv, Math.round(dx * dpr), Math.round(dy * dpr)); actx.restore();
+}
 function processBlow(now) {
   const bl = S.blow;
-  bl.fw.push({ t: now, w: S.faceW }); while (bl.fw.length && now - bl.fw[0].t > 400) bl.fw.shift();
-  const forward = bl.fw.length > 1 ? clamp(((S.faceW - bl.fw[0].w) / bl.fw[0].w) * 6) : 0;   // leaning in
   const lips = Math.max(S.bs.mouthPucker ?? 0, S.bs.mouthFunnel ?? 0);
-  bl.score = lips + 0.35 * (S.bs.cheekPuff ?? 0) + 0.3 * forward;
-  if (bl.score > CFG.blowThr && lips > 0.3 && S.jaw < 0.4) bl.since ||= now; else { bl.since = 0; bl.p = 0; return; }
+  bl.score = lips;
+  if (bl.pitch0 == null) bl.pitch0 = S.head.pitch;
+  if (!bl.active && !bl.since) bl.pitch0 = lerp(bl.pitch0, S.head.pitch, 0.03);   // your normal head position
+  // the blow pose: pursed lips, mouth not open, no smile — held for a moment
+  const pose = lips > CFG.blowLips && S.jaw < 0.3 && S.smile < 0.35;
+  if (!pose) {
+    if (bl.active) logEvent(`blow: moved ${Math.round(bl.shift?.dx ?? 0)}, ${Math.round(bl.shift?.dy ?? 0)} px`);
+    bl.since = 0; bl.p = 0; bl.active = false; bl.shift = null; return;
+  }
+  bl.since ||= now;
   bl.p = clamp((now - bl.since) / CFG.blowHold);
-  if (bl.p >= 1) { bl.since = now + 1500; bl.p = 0; clearAll("blow"); }
+  if (bl.p < 1) return;
+  // direction = where you blow: turn / nod the head; straight at the camera = the drawing drifts up
+  const vx = S.head.yaw, vy = S.head.pitch - bl.pitch0, m = Math.hypot(vx, vy);
+  const dir = m > CFG.blowDir ? { x: vx / m, y: vy / m } : { x: 0, y: -1 };
+  bl.dir = { x: lerp(bl.dir.x, dir.x, 0.2), y: lerp(bl.dir.y, dir.y, 0.2) };
+  if (!bl.active) {
+    bl.active = true; endStroke(); sfx.sparkle();
+    bl.shift = { type: "shift", dx: 0, dy: 0 }; actions.push(bl.shift);
+    toast("🌬️ Blowing — your drawing drifts away");
+  }
+  const k = clamp((lips - CFG.blowLips) / (1 - CFG.blowLips) * 1.5 + 0.5), sp = CFG.blowSpeed * k;
+  const dx = bl.dir.x * sp, dy = bl.dir.y * sp;
+  bl.shift.dx += dx; bl.shift.dy += dy; shiftCanvas(dx, dy);
+  // glitter flying out of the mouth
+  for (let i = 0; i < 2; i++) sparkles.push({ x: S.mouth.x + (Math.random() - 0.5) * 16, y: S.mouth.y + (Math.random() - 0.5) * 10,
+    vx: bl.dir.x * (3 + Math.random() * 4) + (Math.random() - 0.5) * 1.5, vy: bl.dir.y * (3 + Math.random() * 4) + (Math.random() - 0.5) * 1.5,
+    life: 1, s: 2 + Math.random() * 4, h: Math.random() * 360 });
+  if (now - bl.lastGlitter > 110) { bl.lastGlitter = now; sfx.glitter(); }
 }
 function drawBlowHint() {
-  // little wind lines leaving the mouth
-  const mx = S.mouth.x, my = S.mouth.y, k = S.blow.p;
-  uctx.strokeStyle = `rgba(255,255,255,${0.35 + 0.5 * k})`; uctx.lineWidth = 2; uctx.lineCap = "round";
-  for (let i = -1; i <= 1; i++) {
-    const y = my + i * 9, x0 = mx + 22, len = 18 + 30 * k;
-    uctx.beginPath(); uctx.moveTo(x0, y); uctx.quadraticCurveTo(x0 + len / 2, y - 5, x0 + len, y); uctx.stroke();
-  }
-  uctx.lineCap = "butt";
+  const mx = S.mouth.x, my = S.mouth.y, bl = S.blow;
+  if (!bl.active) { ring(mx, my, 30, bl.p, "#fff"); tag(mx, my + 46, "keep blowing…"); return; }
+  // wind lines in the blowing direction
+  const ang = Math.atan2(bl.dir.y, bl.dir.x);
+  uctx.save(); uctx.translate(mx, my); uctx.rotate(ang);
+  uctx.strokeStyle = "rgba(255,255,255,.75)"; uctx.lineWidth = 2; uctx.lineCap = "round";
+  for (let i = -1; i <= 1; i++) { uctx.beginPath(); uctx.moveTo(26, i * 9); uctx.quadraticCurveTo(44, i * 9 - 5, 62, i * 9); uctx.stroke(); }
+  uctx.restore();
 }
 
 /* ============================================================ 6 · submit your drawing */
@@ -955,12 +1061,16 @@ function process(det, now) {
   if (FT.wipe) processPalm(now); else if (S.palm.on) endPalm(true);
   if (FT.push) processPush(now); else { S.push.p = 0; S.push.seen = false; S.push.x0 = null; }
   if (FT.coverEyes) processCover(now);
-  if (FT.blow && fi) processBlow(now); else { S.blow.p = 0; S.blow.since = 0; }
+  if (FT.blow && fi) processBlow(now); else { S.blow.p = 0; S.blow.since = 0; S.blow.active = false; S.blow.shift = null; }
   if (FT.submitOne || FT.submitTwo || FT.submitOk) processSubmit(now);
   if (FT.wiggle) processMagic(now);
   processPlayerTwo(now);
   if (S.phase !== "drawing") return;
-  if (!fi) { endStroke(); S.picker.active = false; S.drawing = false; updateScratch(now); return; }
+  if (!fi) {
+    // short gap (e.g. a fast head turn): keep the stroke, it continues where the nose shows up again
+    if (now - S.faceLostAt > CFG.faceLoseMs) { endStroke(); S.drawing = false; }
+    S.picker.active = false; updateScratch(now); return;
+  }
 
   if ((FT.color || FT.texture) && !S.palm.on) processPicker(fi, now); else S.picker.active = false;
   processTongue(now);
@@ -970,7 +1080,7 @@ function process(det, now) {
 
   const mouthDraws = FT.mouthDraw ? processMouthDraw(now) : false;
   const penWants = (FT.tapDraw && S.penOn) || mouthDraws;
-  const paused = S.picker.active || S.tongue.out || S.push.seen || S.submit.p > 0 || S.cover.black ||
+  const paused = S.picker.active || S.tongue.out || S.push.seen || S.submit.p > 0 || S.cover.black || S.blow.p > 0 ||
     (FT.tapDraw && S.handNear);
   S.drawing = S.tool === "pen" && penWants && !paused;
   // 1a: same "pen on" sound as the nose tap when the mouth starts a stroke
@@ -1065,7 +1175,7 @@ function ring(x, y, R, p, color = "#ff5a36") {
 }
 function drawProgressHints() {
   const t = S.tongue, mx = S.mouth.x, my = S.mouth.y;
-  if (S.blow.p > 0) drawBlowHint();
+  if (S.blow.p > 0 || S.blow.active) drawBlowHint();
   if (!t.out) return;
   // 5a: thin ring around the mouth fills while the tongue stays out
   if (FT.tongueClear && nowMs() - t.start > CFG.clearShowAfter) {
@@ -1178,7 +1288,6 @@ function drawGone(now) {
     const e = k * k;
     uctx.save(); uctx.globalAlpha = 1 - k;
     if (g.how === "push") uctx.translate(g.dir * e * W, 0);
-    else if (g.how === "blow") { uctx.translate(e * W * 0.35, -e * H * 0.25); uctx.translate(W / 2, H / 2); uctx.scale(1 + e * 0.3, 1 + e * 0.3); uctx.translate(-W / 2, -H / 2); }
     else { uctx.translate(g.x, g.y); uctx.scale(1 - e, 1 - e); uctx.translate(-g.x, -g.y); }
     uctx.drawImage(g.img, 0, 0, W, H); uctx.restore();
   }
@@ -1297,7 +1406,7 @@ const ICONS = {
   hand: new Path2D("M8 13V5.5a1.5 1.5 0 013 0V12 M11 11V4a1.5 1.5 0 013 0v7 M14 11V5.5a1.5 1.5 0 013 0V13 M17 11.5a1.5 1.5 0 013 0V15a6 6 0 01-6 6h-1.5a6 6 0 01-5-2.7L5 15a1.5 1.5 0 012.5-1.6L8 14"),
 };
 function activeTool() {
-  if (S.push.p > 0.05 || (S.tongue.out && S.tongue.clearP > 0.02) || S.cover.p > 0 || S.blow.p > 0) return "clear";
+  if (S.push.p > 0.05 || (S.tongue.out && S.tongue.clearP > 0.02) || S.cover.p > 0) return "clear";
   if (S.tongue.out && S.tongue.filled) return "fill";
   if (S.picker.active) return "color";
   if (S.palm.on) return "hand";
@@ -1352,13 +1461,13 @@ function updateToolbar() {
   t.fill.classList.toggle("active", S.tongue.out && FT.fill && S.tongue.filled);
   t.eraser.classList.toggle("active", S.tool !== "pen");
   t.eraser.classList.toggle("eating", (S.tool === "eraser" && S.bite.open) || S.palm.on);
-  t.clear.classList.toggle("active", S.tongue.clearP > 0.02 || S.push.p > 0.05 || S.cover.p > 0 || S.blow.p > 0);
+  t.clear.classList.toggle("active", S.tongue.clearP > 0.02 || S.push.p > 0.05 || S.cover.p > 0);
   t.done.classList.toggle("active", S.submit.p > 0);
   t.pen.classList.toggle("off", !FT.tapDraw && !FT.mouthDraw);
   t.color.classList.toggle("off", !FT.color && !FT.texture);
   t.fill.classList.toggle("off", !FT.fill);
   t.eraser.classList.toggle("off", !FT.eat && !FT.wipe);
-  t.clear.classList.toggle("off", !FT.tongueClear && !FT.push && !FT.coverEyes && !FT.blow);
+  t.clear.classList.toggle("off", !FT.tongueClear && !FT.push && !FT.coverEyes);
   t.done.classList.toggle("off", !FT.submitOne && !FT.submitTwo && !FT.submitOk);
 }
 function updatePanel() {
@@ -1372,7 +1481,7 @@ function updatePanel() {
     eat: S.tool === "eraser",
     wipe: S.palm.on,
     tongueClear: FT.tongueClear && S.tongue.out && S.tongue.clearP > 0.02,
-    blow: S.blow.p > 0,
+    blow: S.blow.p > 0 || S.blow.active,
     push: S.push.seen,
     coverEyes: S.cover.p > 0 || S.cover.black,
     submitOne: FT.submitOne && S.submit.p > 0, submitTwo: FT.submitTwo && (S.submit.p > 0 || S.submit.half), submitOk: FT.submitOk && S.submit.p > 0,
@@ -1392,7 +1501,8 @@ function updatePanel() {
     else if (S.palm.on) txt = "🖐️ Palm eraser";
     else if (S.push.seen) txt = S.push.p > 0.05 ? "✋ Pushing it away…" : "✋ Hand edge seen — push across to clear";
     else if (S.submit.p > 0) txt = "👍 Submitting…";
-    else if (S.blow.p > 0) txt = "🌬️ Blowing…";
+    else if (S.blow.active) txt = "🌬️ Blowing — the drawing drifts";
+    else if (S.blow.p > 0) txt = "🌬️ Keep blowing…";
     else if (S.tongue.out) txt = S.tongue.clearP > 0.02 ? "👅 Tongue out — keep it out to clear all" : S.tongue.filled ? "🪣 Filled!" : "👅 Tongue out";
     else if (S.picker.active) txt = S.picker.latched ? (FT.texture ? "🖼️ Texture locked in ✓" : "🎨 Color locked in ✓") : FT.texture ? "🖼️ Picking a texture…" : "🎨 Picking a color…";
     else if (S.drawing) txt = now < S.rainbowUntil ? "🌈 Rainbow drawing!" : S.texture ? "🖼️ Drawing with your texture" : `✏️ Drawing · width ${Math.round(S.width)}`;
@@ -1417,7 +1527,10 @@ const METERS = [
   ["talking", () => (S.mouthDraw.talking ? 1 : S.mouthDraw.quick.length / CFG.talkCycles), 1],
   ["tongue", () => S.tongue.score, CFG.tongueThr],
   ["clear", () => Math.max(S.tongue.clearP, S.push.p, S.cover.p), 1],
-  ["blow", () => S.blow.score ?? 0, CFG.blowThr],
+  ["tongue ↓lip", () => (S.tongue.below ?? 0) / CFG.tongueBelowShare, 1],
+  ["tongue in", () => (S.tongue.inside ?? 0) / CFG.tongueInsideShare, 1],
+  ["lips (blow)", () => S.blow.score ?? 0, CFG.blowLips],
+  ["mouth 3D", () => S.mouthGeo ?? 0, CFG.drawOpen],
   ["handSpan", () => (S.handsLm[0] ? handSpan(S.handsLm[0]) : 0), CFG.palmFacing],
   ["smile", () => S.smile, CFG.smileThr],
   ["teeth", () => S.teeth, CFG.teethThr],
@@ -1445,7 +1558,7 @@ function updateMeters() {
 const NAMES = {
   mouthDraw: "1a · Open your mouth", tapDraw: "1b · Tap your nose", color: "2 · Point at your room",
   fill: "3 · Tongue fill", eat: "4a · Eat your drawing", wipe: "4b · Palm eraser",
-  tongueClear: "5a · Tongue out 3 s", push: "5b · Push it away", coverEyes: "5c · Cover your eyes", blow: "5d · Blow it away",
+  tongueClear: "5a · Tongue out 3 s", push: "5b · Push it away", coverEyes: "5c · Cover your eyes", blow: "7 · Blow to move",
   submitOne: "6a · One thumb up", submitTwo: "6b · Two thumbs up", submitOk: "6c · OK sign",
   soundPlay: "Sound a · Playful notes", soundScratch: "Sound b · Pencil scratch",
   wink: "😉 Wink", smile: "🌈 Toothy smile", p2: "💞 Player two", wiggle: "✨ Wiggle magic",
@@ -1457,7 +1570,7 @@ function syncPanel() {
   document.querySelectorAll("#lab input[type=checkbox]").forEach((c) => (c.checked = !!FT[c.name]));
   $("#pen-hint").textContent = FT.tapDraw ? "Tap nose" : FT.mouthDraw ? "Open mouth" : "off";
   $("#eraser-hint").textContent = FT.eat ? "Eat" : FT.wipe ? "Palm" : "off";
-  $("#clear-hint").textContent = FT.tongueClear ? "Tongue 3 s" : FT.push ? "Push away" : FT.coverEyes ? "Cover eyes" : FT.blow ? "Blow" : "off";
+  $("#clear-hint").textContent = FT.tongueClear ? "Tongue 3 s" : FT.push ? "Push away" : FT.coverEyes ? "Cover eyes" : "off";
   $("#fill-hint").textContent = FT.fill ? "Tongue out" : "off";
   $("#color-hint").textContent = FT.texture ? "Texture" : FT.color ? "Point & hold" : "off";
   $("#done-hint").textContent = FT.submitOne ? "Thumb up" : FT.submitTwo ? "Two thumbs" : FT.submitOk ? "OK sign" : "off";
@@ -1535,7 +1648,7 @@ addEventListener("keydown", (e) => {
 addEventListener("resize", resize);
 
 /* ============================================================ boot */
-window.noseLab = { S, CFG, actions, floodFill, activeTool, setFeature };   // for testing in the browser console
+window.noseLab = { S, CFG, actions, floodFill, activeTool, setFeature, sparkles };   // for testing in the browser console
 let detect = null;
 async function start() {
   const st = $("#intro-status"), retry = $("#start-btn"), go = $("#welcome-btn");
@@ -1543,7 +1656,7 @@ async function start() {
   audioInit();
   try {
     st.textContent = "Starting camera and tracking…";
-    const [, trackers] = await Promise.all([startCamera(video), loadTrackers()]);
+    const [, trackers] = await Promise.all([startCamera(video), loadTrackers({ handConf: CFG.handConf })]);
     detect = makeDetector(video, trackers);
   } catch (e) {
     console.error(e);

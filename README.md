@@ -57,15 +57,15 @@ Opening the prototype (`index.html`, Live Server, Flask `/` or GitHub Pages) lan
 |---|---|---|
 | 1a | Start drawing: open your mouth | Mouth open = drawing (plays the same "pen on" sound as the tap), wider = thicker; talking pauses the pen |
 | 1b | Start drawing: tap your nose | Tap = pen on/off, mouth opening = stroke width |
-| 2 | Change color | Stretch out your index finger → the picker appears right at your fingertip; hold 1.5 s → "✓ locked in" |
-| 3 | Fill an area | Pen on, nose inside a closed shape, stick your tongue out briefly → filled right away with a random contrasting color |
-| 4a | Erase: eat your drawing | ONE real bite (wide open → closed) = eraser; big bites = big holes; tap nose = pen |
+| 2 | Change color | Stretch out your index finger → the picker appears a little beyond your fingertip; hold 1.5 s → "✓ locked in" |
+| 3 | Fill an area | Pen on, nose inside a closed shape, mouth a little open, tongue out ~0.4 s → filled with a random contrasting color. The tongue is found by color (below the lower lip / inside the mouth, clearly redder than your cheeks); live value on the "tongue" bars |
+| 4a | Erase: eat your drawing | Chew "mampf mampf" (two quick bites) = eraser; keep chewing to erase; mouth calm ~1 s → pen again |
 | 4b | Erase: palm eraser | Palm to the camera = eraser right away, fixed medium size; keeps erasing through fast moves and short tracking gaps |
 | 5a | Clear all: tongue out 3 s | Keep the tongue out; a thin ring around the mouth fills, then everything is cleared (a short tongue only fills) |
 | 5b | Clear all: push it away | Hand edge to the camera → hint "clear all: push across the screen" appears; the bar fills while you push |
-| 5c | Clear all: cover your eyes | Two hands, one hand or the whole face → screen fades to black, canvas cleared; show your eyes → black fades away quickly |
-| 5d | Clear all: blow it away | Purse your lips and blow (puffed cheeks / leaning in help) → the drawing drifts off the screen |
+| 5c | Clear all: cover your eyes | Two hands, one hand or the whole face → screen fades to black, canvas cleared; show your eyes → it sparkles back in |
 | 6a/b/c | Submit | One thumb up / two thumbs up / OK sign → "All done! Here is your masterpiece" on a floating card with confetti, buttons "Draw again" (fresh canvas) and "Download PNG" |
+| 7 | Move your drawing: blow | Pursed lips, hold a moment, keep blowing → the drawing drifts where you blow (turn / nod to steer, straight = up), with glitter; Z undoes |
 | ♪ a/b | Stroke sounds | a: playful notes (faster = higher, color = pitch) · b: pencil scratch (louder when faster) |
 | 😉 | Wink | One wink (works without looking at the camera): party hat → top hat → princess crown → heart glasses → sunglasses → reading glasses → nothing |
 | 🌈 | Big toothy smile | While drawing (mouth open is fine): "You smiled! Rainbow pen activated", fine rainbow with a quiet sparkle; fades back to the chosen color |

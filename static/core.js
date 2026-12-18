@@ -42,12 +42,14 @@ export async function startCamera(video) {
   video.srcObject = stream; video.muted = true; await video.play();
   return stream;
 }
-export async function loadTrackers() {
+export async function loadTrackers({ handConf = null } = {}) {
   const fs = await FilesetResolver.forVisionTasks(WASM);
   const base = (path) => ({ baseOptions: { modelAssetPath: path, delegate: "GPU" }, runningMode: "VIDEO" });
   const [face, hand, pose] = await Promise.all([
     FaceLandmarker.createFromOptions(fs, { ...base(MODELS.face), numFaces: 1, outputFaceBlendshapes: true, outputFacialTransformationMatrixes: true }),
-    HandLandmarker.createFromOptions(fs, { ...base(MODELS.hand), numHands: 2 }),
+    HandLandmarker.createFromOptions(fs, { ...base(MODELS.hand), numHands: 2,
+      // lower confidences keep fast or partly blurred hands (lab)
+      ...(handConf ? { minHandDetectionConfidence: handConf, minHandPresenceConfidence: handConf, minTrackingConfidence: handConf } : {}) }),
     PoseLandmarker.createFromOptions(fs, { ...base(MODELS.pose), numPoses: 1 }),
   ]);
   return { face, hand, pose };
@@ -221,6 +223,8 @@ export const sfx = {
   twinkle: () => tone(2300 + Math.random() * 1500, 0.14, { vol: 0.022 }),
   magic: () => [880, 1175, 1568, 2093, 2637].forEach((f, i) => tone(f, 0.18, { vol: 0.06, type: "triangle", delay: i * 0.05 })),
   blow: () => { noise(0.7, 0.32, 1300); noise(0.45, 0.18, 3200); },
+  // flying glitter / little stars: a few random high, soft pings
+  glitter: () => { for (let i = 0; i < 3; i++) tone(2600 + Math.random() * 2600, 0.12, { vol: 0.025, type: i % 2 ? "triangle" : "sine", delay: i * 0.035 }); },
   blackout: () => tone(320, 0.45, { vol: 0.09, to: 80 }),
   fanfare: () => [523, 659, 784, 1046, 784, 1046].forEach((f, i) => tone(f, 0.28, { vol: 0.15, type: "triangle", delay: i * 0.13 })),
 };
