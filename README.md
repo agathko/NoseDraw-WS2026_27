@@ -51,27 +51,37 @@ How it connects: browser-to-browser (WebRTC) through the free PeerJS connection 
 
 Opening the prototype (`index.html`, Live Server, Flask `/` or GitHub Pages) lands straight in the lab. The earlier solo mode is `solo.html`, the party game `game.html` (not linked from the lab). A welcome message explains the idea; press **Start testing** (or Enter). Every test round starts with **all functions off** — "Switch on a function on the left to start" stays in the lower third until you switch the first one on (also after "Draw again").
 
-**Every function has its own switch** in the panel (mouse). Only what is switched on reacts. Where a control has variants **a / b / c, only one can be on** — switching one on turns the others off. Color picking and the texture brush share the pointing gesture, so they exclude each other too. Switched-on rows show **ON**, a green **LIVE** badge shows what is being triggered right now, switched-off tools are greyed out in the toolbar. "All on" turns on the first variant of each control.
+**Every function has its own switch** in the panel (mouse). Only what is switched on reacts. Where a control has variants **a / b / c, only one can be on** — switching one on turns the others off. Color picking and the texture brush exclude each other, and so do the texture brush and the palm eraser (both use the flat hand). Switched-on rows show **ON**, a green **LIVE** badge shows what is being triggered right now, switched-off tools are greyed out in the toolbar. "All on" turns on the first variant of each control.
+
+**Current controls / Show all:** a switch at the top of the panel. "Current controls" (default) shows only what the group decided on, numbered 1–7: open your mouth to draw · change color · eat your drawing · cover your eyes to clear all · two thumbs up to submit · blow to move the drawing · save image (frame your artwork, a: drawing only / b: drawing + camera), plus playful-notes sound, all gimmicks, the texture brush and the display options (tool icon, toolbar at the bottom — off by default). Only under "Show all": the other variants, nose-tap fill, pixel brush, distance = transparency and the switch for the help button "?". After "Draw again" the standard controls (1–7, 7a) are switched on again. "Show all" brings back every variant with the old numbers (1a/1b, 3, 4b, 5a/5b, 6a/6c, sound b).
 
 | # | Function | How |
 |---|---|---|
 | 1a | Start drawing: open your mouth | Mouth open = drawing (plays the same "pen on" sound as the tap), wider = thicker; talking pauses the pen |
 | 1b | Start drawing: tap your nose | Tap = pen on/off, mouth opening = stroke width |
-| 2 | Change color | Stretch out your index finger → the picker appears a little beyond your fingertip; hold 1.5 s → "✓ locked in" |
+| 2 | Change color | Stretch out your index finger → the picker appears a little beyond your fingertip; hold 1.5 s → "✓ locked in". Open your mouth = bigger circle, the color is the average of it. On your drawing it takes that exact color; from the room a slightly lighter, more saturated version; light, barely colored (also yellowish) areas count as white |
 | 3 | Fill an area | Pen on, nose inside a closed shape, mouth a little open, tongue out ~0.4 s → filled with a random contrasting color. The tongue is found by color (below the lower lip / inside the mouth, clearly redder than your cheeks); live value on the "tongue" bars |
+| 3b/3c | Fill: tap your nose | Nose inside a closed shape + nose tap → filled with the outline's main color (b) or a random color (c); not together with 1b |
 | 4a | Erase: eat your drawing | Chew "mampf mampf" (two quick bites) = eraser; keep chewing to erase; mouth calm ~1 s → pen again |
 | 4b | Erase: palm eraser | Palm to the camera = eraser right away, fixed medium size; keeps erasing through fast moves and short tracking gaps |
 | 5a | Clear all: tongue out 3 s | Keep the tongue out; a thin ring around the mouth fills, then everything is cleared (a short tongue only fills) |
 | 5b | Clear all: push it away | Hand edge to the camera → hint "clear all: push across the screen" appears; the bar fills while you push |
 | 5c | Clear all: cover your eyes | Two hands, one hand or the whole face → screen fades to black, canvas cleared; show your eyes → it sparkles back in |
 | 6a/b/c | Submit | One thumb up / two thumbs up / OK sign → "All done! Here is your masterpiece" on a floating card with confetti, buttons "Draw again" (fresh canvas) and "Download PNG" |
-| 7 | Move your drawing: blow | Pursed lips, hold a moment, keep blowing → the drawing drifts where you blow (turn / nod to steer, straight = up), with glitter; Z undoes |
+| 8a/b | Save image: frame your artwork | L with thumb + index finger of both hands around a part of the picture, hold 3 s → "Your masterpiece has been saved to the gallery" (wiggly purple frame + sparkles). a: drawing only, b: drawing + camera. On the masterpiece card the session's saved pictures appear small in golden, wiggly frames with glitter |
+| 7 | Move your drawing: blow | Pursed lips (mouth closed, not right after a stroke), hold ~1 s, keep blowing → the drawing drifts where you blow (turn / nod to steer, straight = up), with glitter; Z undoes |
 | ♪ a/b | Stroke sounds | a: playful notes (faster = higher, color = pitch) · b: pencil scratch (louder when faster) |
 | 😉 | Wink | One wink (works without looking at the camera): party hat → top hat → princess crown → heart glasses → sunglasses → reading glasses → nothing |
 | 🌈 | Big toothy smile | While drawing (mouth open is fine): "You smiled! Rainbow pen activated", fine rainbow with a quiet sparkle; fades back to the chosen color |
 | 💞 | Multiplayer simulation | "Player two" draws along; touching pens → hearts |
+| 🟪 | Pixel brush | Lines made of square pixel blocks on a grid |
+| 📏 | Distance = transparency | Position when switched on = 100 %; lean back a little → more transparent (10 % smaller face ≈ 50 %) |
+| 🖕 | Middle finger | Middle finger to the camera → pixelated |
+| 🔥 a/b/c | Hot strokes | Fast strokes glow like fire / embers and cool down to your color in ~3.5 s; a gentle (only very fast), b medium, c sensitive |
+| 💀 | 67 | Both hands like scales, up and down in turns → black screen "YOU DIED", canvas cleared, fades back |
+| ? | Help button | Top right; click or hold your nose on it 1.2 s → card with a wiggly question mark, Close (click or nose) |
 | ✨ | Wiggle magic | Wiggle the fingers of both hands → all lines start to boil/wiggle (WigglyPaint style); again = calm |
-| 🖼️ | Texture brush (experimental) | Point + hold 1.5 s to pick a piece of your room (open mouth = bigger area) → paint with it as a pattern |
+| 🖼️ | Texture brush (experimental) | Flat hand, palm to the camera → a square appears a little beyond the middle finger (always clear of the hand); hold 1.5 s to pick that piece of your room (open mouth = bigger area) → paint with it as a pattern. Every new texture is a layer on top of the earlier ones (soft shadow); old strokes keep their texture |
 | Display | Tool icon next to the pen | One small icon of the tool in use |
 
 Progress indicators are small and on the camera image. Cleared by mistake? **Z** brings it back.

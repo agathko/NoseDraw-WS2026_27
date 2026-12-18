@@ -4,7 +4,7 @@
 import {
   clamp, lerp, rgbHex, OneEuro, startCamera, loadTrackers, makeDetector,
   indexExtended, isPointing, isThumbUp, pickerSample, audioInit, sfx, note, scratch,
-} from "./core.js?v=5";
+} from "./core.js?v=8";
 
 /* ============================================================
    TUNING — every threshold lives here (meters in the D panel)
@@ -22,7 +22,11 @@ const CFG = {
     soundPlay: false, soundScratch: false,            // stroke sound (a | b)
     wink: false, smile: false, p2: false, wiggle: false, // gimmicks
     texture: false,                                   // experimental: texture brush
-    toolIcon: true,                                   // display
+    saveDraw: false, saveCam: false,                  // 8  save image: frame your artwork (a | b)
+    middle: false, heatLow: false, heatMid: false, heatHigh: false, died67: false,   // more gimmicks
+    tapFillBorder: false, tapFillRandom: false,       // 3b/3c nose tap fills (border color | random)
+    pixelBrush: false, depthAlpha: false,             // brush options
+    toolIcon: true, toolbar: false, helpBtn: true,    // display
   },
 
   minWidth: 2, maxWidth: 44,
@@ -73,8 +77,10 @@ const CFG = {
   coverOne: 0.5,           // one big hand right on the eyes also counts
   coverHold: 250,
   // 7 · blow to move the drawing: hold pursed lips a moment, the drawing drifts where you blow
-  blowLips: 0.45,          // pucker / funnel
-  blowHold: 500,           // hold the pose this long first (so drawing never triggers it)
+  blowLips: 0.55,          // pursed lips (pucker; an open "O" while drawing doesn't count)
+  blowHold: 700,          // hold the pose this long first (so drawing never triggers it)
+  blowJaw: 0.12,           // mouth (almost) closed
+  blowAfterDraw: 700,      // not right after a stroke
   blowSpeed: 3,            // px per frame
   blowDir: 0.07,           // head turn/nod needed to steer; less = the drawing drifts up
 
@@ -90,16 +96,43 @@ const CFG = {
   wiggleFrameMs: 110,
 
   // experimental: texture brush
-  texMin: 0.05, texMax: 0.3,   // capture square = share of the video width; mouth open = bigger
+  texMin: 0.025, texMax: 0.15,   // capture square = share of the video width; mouth open = bigger
+  texShadow: 0.3,              // soft shadow under every texture layer (0 = none)
+  // 2 · colors from the room are made a bit lighter and more saturated
+  vividSat: 1.2, vividSatAdd: 0.05, vividLight: 0.22, vividLightMin: 0.22, vividLightMax: 0.82,
+  // gimmicks
+  heatFade: 3500,              // hot strokes cool down to your color
+  g67Amp: 0.035, g67Flips: 4, g67Window: 2400, g67Grace: 450,   // "67": hands up/down in turns (share of the picture height)
+  // 8 · frame your artwork
+  frameHold: 3000,
+  noseDwell: 1200,             // hold your nose on a button this long
+  // 2 · picker size: open your mouth = bigger area (the color is the average of it)
+  pickRMin: 0.18, pickRMax: 1.3,   // sample radius in finger lengths
+  whiteSat: 0.2, whiteVal: 0.68,   // light, barely colored (also yellowish) = white
+  // brush options
+  pixelCell: 9,                    // pixel brush: size of one pixel block
+  depthGain: 5, depthMin: 0.12,    // distance → transparency: 10 % smaller face = 50 % transparent
 };
 const FT = CFG.features;
 const GROUPS = {               // only one per group can be on
   start: ["mouthDraw", "tapDraw"], erase: ["eat", "wipe"], clear: ["tongueClear", "push", "coverEyes"],
   submit: ["submitOne", "submitTwo", "submitOk"], sound: ["soundPlay", "soundScratch"],
-  point: ["color", "texture"],  // both use pointing at the room
+  point: ["color", "texture"],  // one way of picking at a time
+  palm: ["wipe", "texture"],    // both use the flat hand
+  save: ["saveDraw", "saveCam"], heat: ["heatLow", "heatMid", "heatHigh"],
+  tap: ["tapDraw", "tapFillBorder", "tapFillRandom"],   // all three use the nose tap
 };
+const DISPLAY = ["toolIcon", "toolbar", "helpBtn"];                 // display options: not reset, not counted
+// "current controls" = what the group decided on; everything else only shows under "show all"
+const CURRENT = ["mouthDraw", "color", "eat", "coverEyes", "submitTwo", "blow", "saveDraw", "saveCam", "soundPlay",
+  "wink", "smile", "p2", "wiggle", "middle", "heatLow", "heatMid", "heatHigh", "died67", "texture"];
+// switched on again after "Draw again"
+const STANDARD = ["mouthDraw", "color", "eat", "coverEyes", "submitTwo", "blow", "saveDraw"];
+// keep only the first switched-on variant of every group
+function fixGroups() { for (const g of Object.values(GROUPS)) { let seen = false; for (const k of g) { if (FT[k] && seen) FT[k] = false; if (FT[k]) seen = true; } } }
+const isExtra = (k) => !DISPLAY.includes(k) && !CURRENT.includes(k);
 const BLACK = { name: "Black", hex: "#18181b" };
-const STORE_KEY = "nosedraw-control-lab-v3";
+const STORE_KEY = "nosedraw-control-lab-v4";
 
 /* ============================================================ DOM */
 const $ = (s) => document.querySelector(s);
@@ -130,6 +163,10 @@ const S = {
   push: { x0: null, t0: 0, dir: 0, p: 0, x: 0, y: 0, last: 0, seen: false },
   cover: { since: 0, black: false, p: 0, nearAt: 0 },
   blow: { since: 0, p: 0, active: false, shift: null, pitch0: null, dir: { x: 0, y: -1 }, lastGlitter: 0 },
+  g67: { flips: [], sign: 0, p: 0, until: 0 },
+  frame: { since: 0, p: 0, rect: null, latched: false, lostAt: 0 },
+  depth: { base: null, samples: [], ratio: 1, alpha: 1 },
+  frameFx: null, gallery: [], noseBtn: { el: null, since: 0, p: 0 }, lastDrawAt: 0,
   submit: { since: 0, p: 0 },
   wink: { side: 0, since: 0, last: 0, idx: -1 },
   smile: 0, teeth: 0, smileSince: 0, rainbowUntil: 0, lastTwinkle: 0,
@@ -220,6 +257,7 @@ function drawStrokeSegment(ctx, pts, i) {
 }
 const rainbowK = (p) => clamp((frameNow - p.t - CFG.rainbowHold) / CFG.rainbowFade);
 function pointColor(p, base) {
+  if (p.heat) { const c = hotColor(p, base); if (c) return c; }
   if (!p.rb) return base;
   const k = rainbowK(p); if (k >= 1) return base;
   const a = hslRgb(p.h), b = hexRgb(base);
@@ -240,16 +278,50 @@ function strokeStyleFor(ctx, a) {
   if (!a.pat || a.patCtx !== ctx) { a.pat = ctx.createPattern(a.tex, "repeat"); a.patCtx = ctx; }
   return a.pat;
 }
+// pixel brush: the line is made of square blocks on a fixed grid
+function drawPixelSegment(ctx, pts, i, cell) {
+  const p1 = pts[i], p0 = pts[i - 1] || p1;
+  const n = Math.max(1, Math.round(p1.w / cell)), half = (n * cell) / 2;
+  const dist = Math.hypot(p1.x - p0.x, p1.y - p0.y), steps = Math.max(1, Math.ceil(dist / (cell / 2)));
+  for (let k = 0; k <= steps; k++) {
+    const x = lerp(p0.x, p1.x, k / steps), y = lerp(p0.y, p1.y, k / steps);
+    ctx.fillRect(Math.floor((x - half) / cell + 0.5) * cell, Math.floor((y - half) / cell + 0.5) * cell, n * cell, n * cell);
+  }
+}
+function paintSegment(ctx, a, pts, i) { if (a.px) drawPixelSegment(ctx, pts, i, a.px); else drawStrokeSegment(ctx, pts, i); }
+function paintStroke(ctx, a) {
+  const pts = wiggled(a), pat = strokeStyleFor(ctx, a);
+  ctx.lineCap = ctx.lineJoin = "round";
+  ctx.strokeStyle = ctx.fillStyle = pat || pointColor(pts[0], a.color);
+  if (pts.length === 1) {
+    const q = pts[0];
+    if (a.px) drawPixelSegment(ctx, pts, 0, a.px); else { ctx.beginPath(); ctx.arc(q.x, q.y, q.w / 2, 0, Math.PI * 2); ctx.fill(); }
+  }
+  for (let i = 1; i < pts.length; i++) {
+    if ((a.rb || a.hot) && !pat) ctx.strokeStyle = ctx.fillStyle = pointColor(pts[i], a.color);
+    if (a.hot) setHotGlow(ctx, pts[i]);
+    paintSegment(ctx, a, pts, i);
+  }
+  if (a.hot) { ctx.shadowBlur = 0; ctx.shadowColor = "transparent"; }
+}
+// texture strokes and see-through strokes are drawn on their own sheet first, then laid on top
+// (texture: with a soft shadow, so the layers show · transparency: evenly, without darker overlaps)
+const layerCv = document.createElement("canvas"), lctx = layerCv.getContext("2d");
+const isLayered = (a) => a.type === "stroke" && (a.tex || (a.alpha ?? 1) < 1);
+function drawLayer(ctx, a) {
+  const dpr = devicePixelRatio || 1;
+  if (layerCv.width !== art.width || layerCv.height !== art.height) { layerCv.width = art.width; layerCv.height = art.height; }
+  lctx.setTransform(1, 0, 0, 1, 0, 0); lctx.clearRect(0, 0, layerCv.width, layerCv.height); lctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  paintStroke(lctx, a);
+  ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = a.alpha ?? 1;
+  if (a.tex) { ctx.shadowColor = `rgba(0,0,0,${CFG.texShadow})`; ctx.shadowBlur = 6 * dpr; ctx.shadowOffsetY = 2 * dpr; }
+  ctx.drawImage(layerCv, 0, 0); ctx.restore();
+}
 function drawAction(ctx, a) {
+  if (isLayered(a) && a !== stroke && ctx === actx) { drawLayer(ctx, a); return; }
   if (a.type === "stroke") {
-    const pts = wiggled(a), pat = strokeStyleFor(ctx, a);
-    ctx.lineCap = ctx.lineJoin = "round";
-    ctx.strokeStyle = ctx.fillStyle = pat || pointColor(pts[0], a.color);
-    if (pts.length === 1) { const p = pts[0]; ctx.beginPath(); ctx.arc(p.x, p.y, p.w / 2, 0, Math.PI * 2); ctx.fill(); }
-    for (let i = 1; i < pts.length; i++) {
-      if (a.rb && !pat) ctx.strokeStyle = pointColor(pts[i], a.color);
-      drawStrokeSegment(ctx, pts, i);
-    }
+    paintStroke(ctx, a);
   } else if (a.type === "bite") {
     ctx.save(); ctx.globalCompositeOperation = "destination-out";
     ctx.beginPath(); ctx.arc(a.x, a.y, a.r, 0, Math.PI * 2); ctx.fill(); ctx.restore();
@@ -275,7 +347,8 @@ function redrawAll() { actx.clearRect(0, 0, W, H); actions.forEach((a) => drawAc
 let hue = 0;
 function addPoint(x, y, w, t) {
   if (!stroke) {
-    stroke = { type: "stroke", color: S.color.hex, pts: [], tex: S.texture?.canvas || null };
+    stroke = { type: "stroke", color: S.color.hex, pts: [], tex: S.texture?.canvas || null,
+      px: FT.pixelBrush ? CFG.pixelCell : 0, alpha: FT.depthAlpha ? S.depth.alpha : 1 };
     actions.push(stroke);
   }
   const last = stroke.pts[stroke.pts.length - 1];
@@ -283,20 +356,29 @@ function addPoint(x, y, w, t) {
   if (last && d < 1.2) return;
   hue += d * CFG.rainbowStep;
   const rb = t < S.rainbowUntil && !stroke.tex;
-  stroke.pts.push({ x, y, w, t, h: hue, rb });
+  const pt = { x, y, w, t, h: hue, rb };
+  stroke.pts.push(pt);
+  S.lastDrawAt = t;
+  if (!stroke.tex) heatPoint(stroke, pt, d, t, last);
   if (rb) {
     stroke.rb = true; rainbowStrokes.add(stroke);
     if (Math.random() < 0.6) addSparkle(x, y, w);
     if (t - S.lastTwinkle > 350) { S.lastTwinkle = t; sfx.twinkle(); }   // quiet sparkle sound
   }
   strokeSound(d, w, t);
+  if (stroke.alpha < 1) return;            // see-through strokes are shown on the overlay until they're finished
   actx.lineCap = actx.lineJoin = "round";
-  actx.strokeStyle = strokeStyleFor(actx, stroke) || pointColor(stroke.pts[stroke.pts.length - 1], stroke.color);
-  if (stroke.pts.length > 1) drawStrokeSegment(actx, stroke.pts, stroke.pts.length - 1);
+  actx.strokeStyle = actx.fillStyle = strokeStyleFor(actx, stroke) || pointColor(stroke.pts[stroke.pts.length - 1], stroke.color);
+  if (stroke.hot) setHotGlow(actx, pt);
+  if (stroke.pts.length > 1) paintSegment(actx, stroke, stroke.pts, stroke.pts.length - 1);
+  else if (stroke.px) drawPixelSegment(actx, stroke.pts, 0, stroke.px);
+  actx.shadowBlur = 0; actx.shadowColor = "transparent";
 }
 function endStroke() {
-  if (stroke && stroke.pts.length === 1) drawAction(actx, stroke);
+  const was = stroke;
+  if (stroke && stroke.pts.length === 1 && !isLayered(stroke) && !stroke.px) drawAction(actx, stroke);
   stroke = null;
+  if (was && isLayered(was)) redrawAll();   // lay the finished stroke down as its own layer
 }
 function trimStrokeSince(t) {
   if (!stroke) return;
@@ -351,7 +433,7 @@ function fillColorAvoiding(hexes) {
   const pool = ok.length ? ok : FILL_HUES;
   return hslRgb(pool[Math.floor(Math.random() * pool.length)], 0.75, 0.66);
 }
-function floodFill(sx, sy, quiet = false) {
+function floodFill(sx, sy, quiet = false, mode = "contrast") {
   const dpr = devicePixelRatio || 1, w = art.width, h = art.height;
   const x0 = Math.round(sx * dpr), y0 = Math.round(sy * dpr);
   if (x0 < 0 || y0 < 0 || x0 >= w || y0 >= h) return false;
@@ -382,7 +464,26 @@ function floodFill(sx, sy, quiet = false) {
   minX = Math.max(0, minX - g); minY = Math.max(0, minY - g); maxX = Math.min(w - 1, maxX + g); maxY = Math.min(h - 1, maxY + g);
   const bw = maxX - minX + 1, bh = maxY - minY + 1;
   const outline = border != null ? rgbHex([d[border], d[border + 1], d[border + 2]]) : S.color.hex;
-  const [r, gg, b] = fillColorAvoiding([outline, S.color.hex]);
+  let r, gg, b;
+  if (mode === "border") {
+    // the color most of the outline is drawn in
+    const tally = new Map();
+    for (let y = minY; y <= maxY; y++) for (let x = minX; x <= maxX; x++) {
+      if (!mask[y * w + x]) continue;
+      for (const [dx, dy] of [[3, 0], [-3, 0], [0, 3], [0, -3]]) {
+        const xx = x + dx, yy = y + dy;
+        if (xx < 0 || yy < 0 || xx >= w || yy >= h || mask[yy * w + xx]) continue;
+        const i = (yy * w + xx) * 4;
+        if (d[i + 3] < 200) continue;
+        const key = (d[i] >> 4) << 8 | (d[i + 1] >> 4) << 4 | (d[i + 2] >> 4);
+        const t = tally.get(key) || { n: 0, r: 0, g: 0, b: 0 };
+        t.n++; t.r += d[i]; t.g += d[i + 1]; t.b += d[i + 2]; tally.set(key, t);
+      }
+    }
+    let best = null; for (const t of tally.values()) if (!best || t.n > best.n) best = t;
+    [r, gg, b] = best ? [best.r / best.n, best.g / best.n, best.b / best.n].map(Math.round) : hexRgb(outline);
+  } else if (mode === "random") [r, gg, b] = hslRgb(Math.random() * 360, 0.75, 0.6);
+  else [r, gg, b] = fillColorAvoiding([outline, S.color.hex]);
   const c = document.createElement("canvas"); c.width = bw; c.height = bh;
   const cx = c.getContext("2d"), img = cx.createImageData(bw, bh), o = img.data;
   for (let y = minY; y <= maxY; y++) for (let x = minX; x <= maxX; x++) {
@@ -443,6 +544,8 @@ function onNoseTouch() {
   if (S.phase !== "drawing") return;
   endStroke();
   if (S.tool !== "pen") { setTool("pen"); sfx.ping(); toast("✏️ Eraser OFF · back to the pen"); return; }
+  // 3b / 3c · tap your nose inside a closed shape → fill it
+  if (FT.tapFillBorder || FT.tapFillRandom) { floodFill(S.cursor.x, S.cursor.y, false, FT.tapFillBorder ? "border" : "random"); return; }
   if (!FT.tapDraw) { toast("Switch on 1b in the lab to use the nose tap"); return; }
   S.penOn = !S.penOn;
   if (S.penOn) { sfx.ping(); toast("👃 Pen ON"); } else { sfx.off(); toast("Pen OFF"); }
@@ -458,17 +561,18 @@ function undo() {
 function clearAll(how, dir = 1) {
   endStroke();
   if (S.palm.on) endPalm(true);
-  if (!actions.length) { if (how !== "eyes") toast("Nothing to clear"); return false; }
-  if (how !== "eyes") {
+  if (!actions.length) { if (how !== "eyes" && how !== "died") toast("Nothing to clear"); return false; }
+  if (how !== "eyes" && how !== "died") {
     const snap = document.createElement("canvas"); snap.width = art.width; snap.height = art.height;
     snap.getContext("2d").drawImage(art, 0, 0);
     gone.push({ img: snap, how, dir, t0: performance.now(), x: S.mouth.x, y: S.mouth.y });
   }
   lastCleared = actions.splice(0, actions.length);
-  rainbowStrokes.clear();
+  rainbowStrokes.clear(); hotStrokes.clear();
   redrawAll(); flash("clear");
   if (how === "push") { sfx.whoosh(); toast("👋 Pushed away — canvas cleared (Z = bring it back)"); }
   else if (how === "eyes") sfx.blackout();
+  else if (how === "died") {}
   else { sfx.gulp(); toast("👅 Gulp! Canvas cleared (Z = bring it back)"); }
   if (S.tool !== "pen") setTool("pen");
   return true;
@@ -483,6 +587,7 @@ function processFace(det, now) {
   const L = (i) => ({ x: 1 - f[i].x, y: f[i].y });
   const nose = L(1), eL = L(234), eR = L(454);
   const faceW = Math.hypot(eL.x - eR.x, eL.y - eR.y); S.faceW = faceW;
+  if (FT.depthAlpha) processDepth(faceW, Math.hypot(f[10].x - f[152].x, f[10].y - f[152].y), now);
   S.head.yaw = (nose.x - (eL.x + eR.x) / 2) / faceW;
   const ea = toScreen(L(33).x, L(33).y), eb = toScreen(L(263).x, L(263).y);
   S.head.roll = Math.atan2(eb.y - ea.y, eb.x - ea.x);
@@ -559,9 +664,17 @@ function processTap(fi, now) {
 }
 
 /* ============================================================ 2 · color / texture from your room */
+const palmFaceDist = (h, fi) => {
+  const vw = video.videoWidth, vh = video.videoHeight, c = h[9];
+  return Math.hypot((1 - c.x - fi.nose.x) * vw, (c.y - fi.nose.y) * vh) / (fi.faceW * vw);
+};
 function processPicker(fi, now) {
   const pk = S.picker, texMode = FT.texture;
-  const h = S.handsLm.find((hh) => isPickPointer(hh) && fingerDist(hh, fi) > CFG.pickMinFaceDist);
+  // color: index finger · texture: flat hand, palm to the camera (the square comes out of the middle finger)
+  const h = texMode
+    ? S.handsLm.find((hh) => isFacingPalm(hh) && palmFaceDist(hh, fi) > CFG.pickMinFaceDist * 1.4)
+    : S.handsLm.find((hh) => isPickPointer(hh) && fingerDist(hh, fi) > CFG.pickMinFaceDist &&
+        !((FT.saveDraw || FT.saveCam) && isFrameL(hh)));            // an L for the frame is not pointing
   if (!h) {
     pk.lostAt ||= now;
     if (now - pk.lostAt > 200) { pk.active = false; pk.p = 0; }          // ride out one or two lost frames
@@ -571,8 +684,9 @@ function processPicker(fi, now) {
   pk.lostAt = 0;
   const vw = video.videoWidth, vh = video.videoHeight;
   // smoothed fingertip and finger direction (video pixels)
-  const tip = { x: tfx.filter(h[8].x * vw, now), y: tfy.filter(h[8].y * vh, now) };
-  const base = { x: h[5].x * vw, y: h[5].y * vh };
+  const T = texMode ? 12 : 8, B = texMode ? 9 : 5;       // middle finger for the texture, index finger for color
+  const tip = { x: tfx.filter(h[T].x * vw, now), y: tfy.filter(h[T].y * vh, now) };
+  const base = { x: h[B].x * vw, y: h[B].y * vh };
   const len = Math.hypot(tip.x - base.x, tip.y - base.y) || 1, ux = (tip.x - base.x) / len, uy = (tip.y - base.y) / len;
   // texture: the square you pick grows when you open your mouth
   pk.box = lerp(pk.box || CFG.texMin, CFG.texMin + clamp((S.jaw - CFG.jawMin) / (CFG.jawMax - CFG.jawMin)) * (CFG.texMax - CFG.texMin), 0.3);
@@ -580,27 +694,45 @@ function processPicker(fi, now) {
   if (texMode) {
     // the square sits beyond the fingertip and is pushed further until it doesn't touch the hand,
     // so your own finger never ends up in the texture
-    const side = Math.max(16, pk.box * vw), half = side / 2;
     const xs = h.map((p) => p.x * vw), ys = h.map((p) => p.y * vh), pad = len * 0.12;
     const hb = { x0: Math.min(...xs) - pad, x1: Math.max(...xs) + pad, y0: Math.min(...ys) - pad, y1: Math.max(...ys) + pad };
-    let dist = half * 1.42 + len * 0.3;
-    for (let i = 0; i < 12; i++) {
-      sx = tip.x + ux * dist; sy = tip.y + uy * dist;
-      const hit = sx + half > hb.x0 && sx - half < hb.x1 && sy + half > hb.y0 && sy - half < hb.y1;
-      if (!hit) break;
-      dist += len * 0.25;
+    const hits = (x, y, hf) => x + hf > hb.x0 && x - hf < hb.x1 && y + hf > hb.y0 && y - hf < hb.y1;
+    // near the edge of the picture the square can't move further away → it gets smaller instead
+    for (const k of [1, 0.85, 0.72, 0.6, 0.5, 0.42, 0.35]) {
+      const side = Math.max(16, pk.box * vw * k), half = side / 2;
+      let dist = half * 1.42 + len * 0.3;
+      for (let i = 0; i < 12; i++) {
+        sx = tip.x + ux * dist; sy = tip.y + uy * dist;
+        if (!hits(sx, sy, half)) break;
+        dist += len * 0.25;
+      }
+      sx = clamp(sx, half, vw - half); sy = clamp(sy, half, vh - half);
+      pk.side = side;
+      if (!hits(sx, sy, half)) break;
     }
-    sx = clamp(sx, half, vw - half); sy = clamp(sy, half, vh - half);
     pk.rgb = [255, 255, 255];
   } else {
-    sx = clamp(tip.x + ux * len * CFG.pickReach, 4, vw - 4); sy = clamp(tip.y + uy * len * CFG.pickReach, 4, vh - 4);
-    const { rgb } = pickerSample(video, h, CFG.pickReach);
-    pk.rgb = pk.rgb ? pk.rgb.map((v, i) => lerp(v, rgb[i], 0.35)) : rgb;
+    // open your mouth = bigger circle; the picked color is the average of the whole circle
+    const open = clamp((S.jaw - CFG.jawMin) / (CFG.jawMax - CFG.jawMin));
+    pk.r = lerp(pk.r || len * CFG.pickRMin, len * lerp(CFG.pickRMin, CFG.pickRMax, open), 0.3);
+    const reach = CFG.pickReach + pk.r / len * 0.9;          // the circle grows away from the finger
+    const m = Math.min(pk.r, vw / 4, vh / 4);
+    sx = clamp(tip.x + ux * len * reach, m, vw - m); sy = clamp(tip.y + uy * len * reach, m, vh - m);
+    const rgb = averageCircle(sx, sy, pk.r);
+    pk.raw = pk.raw ? pk.raw.map((v, i) => lerp(v, rgb[i], 0.35)) : rgb;
   }
   sx = pfx.filter(sx, now); sy = pfy.filter(sy, now);
   pk.sx = sx; pk.sy = sy;
   pk.tip = toScreen(1 - tip.x / vw, tip.y / vh);
   pk.pos = toScreen(1 - sx / vw, sy / vh);
+  if (!texMode) {
+    // pointing at your drawing takes that exact color; otherwise a brighter, more saturated version of the room
+    const ink = artColorAt(pk.pos.x, pk.pos.y);
+    pk.fromArt = !!ink;
+    pk.isWhite = !ink && isWhitish(pk.raw);
+    pk.rgb = ink || (pk.isWhite ? [255, 255, 255] : vivid(pk.raw));
+    pk.rScreen = (pk.r || 8) * videoScale();
+  }
   if (!pk.active) { pk.active = true; endStroke(); }
   const tol = CFG.pickMoveTol * Math.min(W, H);
   const moved = pk.anchor ? Math.hypot(pk.pos.x - pk.anchor.x, pk.pos.y - pk.anchor.y) : Infinity;
@@ -618,16 +750,64 @@ function processPicker(fi, now) {
     }
   }
 }
+// the drawing's own color under the picker (null if there is no ink there)
+function artColorAt(x, y) {
+  const dpr = devicePixelRatio || 1, r = 3;
+  const px = Math.round(x * dpr) - r, py = Math.round(y * dpr) - r;
+  if (px < 0 || py < 0 || px + 2 * r >= art.width || py + 2 * r >= art.height) return null;
+  const d = actx.getImageData(px, py, 2 * r + 1, 2 * r + 1).data;
+  let n = 0, R = 0, G2 = 0, B2 = 0;
+  for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 200) { n++; R += d[i]; G2 += d[i + 1]; B2 += d[i + 2]; }
+  return n >= 12 ? [R / n, G2 / n, B2 / n] : null;
+}
+// average color of a circle in the camera picture (raw video px)
+const avgCv = document.createElement("canvas"); avgCv.width = avgCv.height = 16;
+const avgCtx = avgCv.getContext("2d", { willReadFrequently: true });
+function averageCircle(cx, cy, r) {
+  r = Math.max(4, r);
+  avgCtx.clearRect(0, 0, 16, 16);
+  avgCtx.drawImage(video, cx - r, cy - r, 2 * r, 2 * r, 0, 0, 16, 16);
+  const d = avgCtx.getImageData(0, 0, 16, 16).data;
+  let n = 0, R = 0, G2 = 0, B2 = 0;
+  for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+    if ((x - 7.5) ** 2 + (y - 7.5) ** 2 > 64) continue;   // inside the circle only
+    const i = (y * 16 + x) * 4; R += d[i]; G2 += d[i + 1]; B2 += d[i + 2]; n++;
+  }
+  return n ? [R / n, G2 / n, B2 / n] : [0, 0, 0];
+}
+// white walls / paper look grey-yellow in the camera: light and barely colored counts as white
+function isWhitish([r, g, b]) {
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+  return mx / 255 > CFG.whiteVal && (mx - mn) / (mx || 1) < CFG.whiteSat;
+}
+// room colors from the camera are dull and dark: keep the hue, lift saturation and lightness
+function vivid([r, g, b]) {
+  r /= 255; g /= 255; b /= 255;
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2, d = mx - mn;
+  let h = 0, s = 0;
+  if (d > 1e-4) {
+    s = d / (1 - Math.abs(2 * l - 1));
+    h = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+    h *= 60; if (h < 0) h += 360;
+  }
+  const s2 = s < 0.05 ? s : clamp(s * CFG.vividSat + CFG.vividSatAdd, 0, 0.95);   // grey stays grey
+  const l2 = clamp(lerp(l, 0.58, CFG.vividLight), CFG.vividLightMin, CFG.vividLightMax);
+  const c = (1 - Math.abs(2 * l2 - 1)) * s2, x = c * (1 - Math.abs(((h / 60) % 2) - 1)), m = l2 - c / 2;
+  const [a, bb, cc] = h < 60 ? [c, x, 0] : h < 120 ? [x, c, 0] : h < 180 ? [0, c, x] : h < 240 ? [0, x, c] : h < 300 ? [x, 0, c] : [c, 0, x];
+  return [(a + m) * 255, (bb + m) * 255, (cc + m) * 255].map((v) => Math.round(clamp(v, 0, 255)));
+}
 function captureTexture() {
   const pk = S.picker, vw = video.videoWidth, vh = video.videoHeight;
-  const size = Math.max(16, pk.box * vw);
+  const size = pk.side || Math.max(16, pk.box * vw);
   const c = document.createElement("canvas"); c.width = c.height = 128;
   const cx = c.getContext("2d");
   cx.translate(128, 0); cx.scale(-1, 1);   // mirrored like the preview
   cx.drawImage(video, clamp(pk.sx - size / 2, 0, vw - size), clamp(pk.sy - size / 2, 0, vh - size), size, size, 0, 0, 128, 128);
   S.texture = { canvas: c, url: c.toDataURL() };
+  S.texLayers = (S.texLayers || 0) + 1;
   S.lockFx = { x: pk.pos.x, y: pk.pos.y, t0: performance.now(), hex: "#ffffff" };
-  sfx.lock(); flash("color"); toast("🖼️ Texture locked in ✓ — now draw with it");
+  sfx.lock(); flash("color");
+  toast(S.texLayers > 1 ? `🖼️ Texture ${S.texLayers} locked in ✓ — it goes on top of the others` : "🖼️ Texture locked in ✓ — now draw with it");
   const sw = $("#lab-color"); sw.classList.remove("just-locked"); void sw.offsetWidth; sw.classList.add("just-locked");
 }
 
@@ -835,12 +1015,13 @@ function shiftCanvas(dx, dy) {        // move what's on the canvas by dx/dy (CSS
 }
 function processBlow(now) {
   const bl = S.blow;
-  const lips = Math.max(S.bs.mouthPucker ?? 0, S.bs.mouthFunnel ?? 0);
+  const lips = Math.max(S.bs.mouthPucker ?? 0, (S.bs.mouthFunnel ?? 0) * 0.6);
   bl.score = lips;
   if (bl.pitch0 == null) bl.pitch0 = S.head.pitch;
   if (!bl.active && !bl.since) bl.pitch0 = lerp(bl.pitch0, S.head.pitch, 0.03);   // your normal head position
   // the blow pose: pursed lips, mouth not open, no smile — held for a moment
-  const pose = lips > CFG.blowLips && S.jaw < 0.3 && S.smile < 0.35;
+  const pose = lips > CFG.blowLips && S.jaw < CFG.blowJaw && S.smile < 0.35 &&
+    (bl.active || (!S.drawing && now - S.lastDrawAt > CFG.blowAfterDraw));
   if (!pose) {
     if (bl.active) logEvent(`blow: moved ${Math.round(bl.shift?.dx ?? 0)}, ${Math.round(bl.shift?.dy ?? 0)} px`);
     bl.since = 0; bl.p = 0; bl.active = false; bl.shift = null; return;
@@ -880,11 +1061,11 @@ function drawBlowHint() {
 /* ============================================================ 6 · submit your drawing */
 function processSubmit(now) {
   const sb = S.submit;
-  const hands = S.handsLm;
+  const hands = S.handsLm.filter((h) => !fingerOut(h, 8, 6));
   const ok = FT.submitOne ? hands.some(isThumbUp)
     : FT.submitTwo ? hands.filter(isThumbUp).length >= 2
     : FT.submitOk ? hands.some(isOkSign) : false;
-  sb.half = FT.submitTwo && hands.filter(isThumbUp).length === 1;
+  sb.half = FT.submitTwo && hands.filter(isThumbUp).length === 1 && !S.frame.since;
   if (!ok) { sb.since = 0; sb.p = 0; return; }
   sb.since ||= now;
   sb.p = clamp((now - sb.since) / CFG.submitHold);
@@ -896,15 +1077,18 @@ function showMasterpiece() {
   const o = out.getContext("2d"); o.fillStyle = "#fff"; o.fillRect(0, 0, out.width, out.height); o.drawImage(art, 0, 0);
   const url = out.toDataURL("image/png");
   $("#done-img").src = url; $("#download-btn").href = url;
+  fillGallery();
   $("#done").classList.remove("hidden");
   sfx.fanfare(); burstConfetti();
 }
 function drawAgain() {
   $("#done").classList.add("hidden");
-  actions.length = 0; stroke = null; lastCleared = null; rainbowStrokes.clear(); redrawAll();
+  actions.length = 0; stroke = null; lastCleared = null; rainbowStrokes.clear(); hotStrokes.clear(); redrawAll();
   S.phase = "drawing"; S.penOn = false; S.submit.since = 0;
-  allOff(); S.needsSwitch = true;
-  sfx.ping(); toast("✨ Fresh canvas");
+  // the standard controls are switched on again (gimmicks stay off)
+  for (const k of Object.keys(FT)) if (!DISPLAY.includes(k)) FT[k] = STANDARD.includes(k);
+  featureChanged(); S.needsSwitch = false;
+  sfx.ping(); toast("✨ Fresh canvas — standard controls on");
 }
 function burstConfetti() {
   const colors = ["#ff5a36", "#ffd23f", "#3bceac", "#5a8dee", "#c86bfa", "#ff8fb3"];
@@ -1051,12 +1235,273 @@ function burstHearts(x, y) {
   sfx.hearts(); toast("💞 Your pens touched!");
 }
 
+/* ============================================================ distance to the camera → transparency */
+// the starting position (when the function is switched on) is 100 %; leaning back makes the color see-through
+function processDepth(w, h, now) {
+  const dp = S.depth;
+  if (!dp.base) {
+    dp.samples.push({ w, h });
+    if (dp.samples.length >= 15) {
+      const avg = (k) => dp.samples.reduce((s, q) => s + q[k], 0) / dp.samples.length;
+      dp.base = { w: avg("w"), h: avg("h") }; dp.samples = [];
+      toast("📏 Starting position saved — lean back = more transparent");
+    }
+    return;
+  }
+  // turning shrinks the width, nodding the height: the larger ratio is the real distance
+  const ratio = Math.max(w / dp.base.w, h / dp.base.h);
+  dp.ratio = lerp(dp.ratio, ratio, 0.25);
+  const a = clamp(1 - Math.max(0, 1 - dp.ratio) * CFG.depthGain, CFG.depthMin, 1);
+  dp.alpha = Math.round(a * 20) / 20;
+}
+
+/* ============================================================ gimmick · middle finger → pixelated */
+const isMiddleFinger = (h) => fingerOut(h, 12, 10) && !fingerOut(h, 8, 6) && !fingerOut(h, 16, 14) && !fingerOut(h, 20, 18);
+const pxCv = document.createElement("canvas"), pxCtx = pxCv.getContext("2d");
+function drawPixelatedFingers() {
+  const vw = video.videoWidth, vh = video.videoHeight;
+  S.pxCount = 0;
+  if (!vw) return;
+  for (const h of S.handsLm) {
+    if (!isMiddleFinger(h)) continue;
+    S.pxCount++;
+    const ids = [9, 10, 11, 12, 5, 13];
+    const xs = ids.map((i) => h[i].x * vw), ys = ids.map((i) => h[i].y * vh);
+    const len = hd(h, 9, 12) * vh, pad = len * 0.35;
+    const x0 = clamp(Math.min(...xs) - pad, 0, vw), x1 = clamp(Math.max(...xs) + pad, 0, vw);
+    const y0 = clamp(Math.min(...ys) - pad, 0, vh), y1 = clamp(Math.max(...ys) + pad * 0.6, 0, vh);
+    if (x1 - x0 < 4 || y1 - y0 < 4) continue;
+    const bw = 6, bh = Math.max(4, Math.round(bw * (y1 - y0) / (x1 - x0)));
+    pxCv.width = bw; pxCv.height = bh;
+    pxCtx.drawImage(video, x0, y0, x1 - x0, y1 - y0, 0, 0, bw, bh);
+    const a = toScreen(1 - x1 / vw, y0 / vh), b = toScreen(1 - x0 / vw, y1 / vh);
+    uctx.save(); uctx.imageSmoothingEnabled = false;
+    uctx.translate(b.x, a.y); uctx.scale(-1, 1);            // mirrored like the camera picture
+    uctx.drawImage(pxCv, 0, 0, b.x - a.x, b.y - a.y); uctx.restore();
+  }
+}
+
+/* ============================================================ gimmick · hot strokes (fast = flame / glow) */
+const hotStrokes = new Set();
+const HEAT = { heatLow: 2200, heatMid: 1500, heatHigh: 900 };     // px/s where a stroke starts to glow
+const heatThr = () => HEAT[["heatLow", "heatMid", "heatHigh"].find((k) => FT[k])] || 0;
+function heatAt(p) { return p.heat ? p.heat * (1 - clamp((frameNow - p.t) / CFG.heatFade)) : 0; }
+const FLAME = [[179, 25, 15], [255, 74, 18], [255, 162, 31], [255, 241, 168]];   // ember → red → orange → yellow-white
+function flameColor(i) {
+  const x = clamp(i) * (FLAME.length - 1), k = Math.min(FLAME.length - 2, Math.floor(x)), f = x - k;
+  return FLAME[k].map((v, j) => v + (FLAME[k + 1][j] - v) * f);
+}
+function hotColor(p, base) {
+  const i = heatAt(p); if (i <= 0.02) return null;
+  const fl = flameColor(clamp(i * (0.85 + Math.random() * 0.3))), b = hexRgb(base), m = clamp(i * 3);
+  return `rgb(${fl.map((v, j) => Math.round(lerp(b[j], v, m))).join(",")})`;
+}
+function setHotGlow(ctx, p) {
+  const i = heatAt(p);
+  ctx.shadowColor = i > 0.02 ? `rgba(255,110,20,${Math.min(0.9, i)})` : "transparent";
+  ctx.shadowBlur = i > 0.02 ? 6 + 14 * i : 0;
+}
+function heatPoint(stroke, p, d, t, last) {
+  const thr = heatThr();
+  if (!thr || !last) return;
+  const v = d / Math.max(8, t - last.t) * 1000;
+  S.heatV = lerp(S.heatV || 0, v, 0.35);
+  const heat = clamp((S.heatV - thr) / thr);
+  if (heat < 0.05) return;
+  p.heat = heat; stroke.hot = true; hotStrokes.add(stroke);
+  if (t - (S.lastCrackle || 0) > 140) { S.lastCrackle = t; sfx.crackle(); }
+}
+function updateHeat() {
+  if (!hotStrokes.size) return false;
+  let any = false;
+  for (const s of hotStrokes) {
+    if (!actions.includes(s)) { hotStrokes.delete(s); continue; }
+    const live = s.pts.filter((p) => heatAt(p) > 0.02);
+    if (!live.length && s !== stroke) { s.pts.forEach((p) => (p.heat = 0)); s.hot = false; hotStrokes.delete(s); any = true; continue; }
+    any = true;
+    for (let i = 0; i < 2; i++) {   // embers rising from the hot parts
+      const p = live[Math.floor(Math.random() * live.length)];
+      if (p && heatAt(p) > 0.25) sparkles.push({ x: p.x + (Math.random() - 0.5) * p.w, y: p.y, vx: (Math.random() - 0.5) * 0.8,
+        vy: -1 - Math.random() * 1.6, life: 0.8, s: 1.5 + Math.random() * 2.5, h: 20 + Math.random() * 25 });
+    }
+  }
+  return any && (++fadeFrame % 2 === 0);
+}
+
+/* ============================================================ gimmick · "67" → YOU DIED */
+// both hands like scales (palms up), moving up and down in turns
+function process67(now) {
+  const g = S.g67;
+  if (g.until) return;
+  const hs = S.handsLm;
+  if (hs.length < 2) {                                          // palms up are tracked badly: ride out short gaps
+    if (now - (g.lostAt ||= now) > CFG.g67Grace) { g.flips = []; g.ext = null; g.p = 0; }
+    return;
+  }
+  g.lostAt = 0;
+  const c = hs.slice(0, 2).map((h) => ({ x: (h[0].x + h[9].x) / 2, y: (h[0].y + h[9].y) / 2 }));
+  if (Math.abs(c[0].x - c[1].x) < 0.08) return;                // one hand seen twice
+  const [L, R] = c[0].x < c[1].x ? c : [c[1], c[0]];
+  const d = L.y - R.y;                                          // height difference (share of the picture)
+  // turning points of the see-saw: d has to move back by at least g67Amp from its last extreme
+  if (g.ext == null) { g.ext = d; g.dir = 0; }
+  if (!g.dir) {                                                 // first move decides the direction
+    if (Math.abs(d - g.ext) > CFG.g67Amp) { g.dir = d > g.ext ? 1 : -1; g.ext = d; }
+  } else if (g.dir > 0) {
+    if (d > g.ext) g.ext = d;
+    else if (d < g.ext - CFG.g67Amp) { g.flips.push(now); g.dir = -1; g.ext = d; }
+  } else {
+    if (d < g.ext) g.ext = d;
+    else if (d > g.ext + CFG.g67Amp) { g.flips.push(now); g.dir = 1; g.ext = d; }
+  }
+  g.flips = g.flips.filter((t) => now - t < CFG.g67Window);
+  g.p = clamp(g.flips.length / CFG.g67Flips);
+  if (g.flips.length >= CFG.g67Flips) youDied(now);
+}
+function youDied(now) {
+  const g = S.g67;
+  g.flips = []; g.ext = null; g.dir = 0; g.p = 0; g.until = now + 4200;
+  endStroke(); sfx.died();
+  const el = $("#youdied"); el.classList.remove("out"); el.classList.add("on");
+  setTimeout(() => { clearAll("died"); }, 900);
+  setTimeout(() => { el.classList.add("out"); }, 3000);
+  setTimeout(() => { el.classList.remove("on", "out"); g.until = 0; }, 4200);
+}
+
+/* ============================================================ 7 · save image: frame your artwork */
+// L shape: thumb and index finger out (corner of a frame), the other three fingers curled
+const isFrameL = (h) => fingerOut(h, 8, 6) && !fingerOut(h, 12, 10) && !fingerOut(h, 16, 14) && !fingerOut(h, 20, 18) &&
+  hd(h, 4, 5) > hd(h, 0, 9) * 0.55 && hd(h, 4, 8) > hd(h, 0, 9) * 0.5;
+const frameCorner = (h) => toScreen(1 - (h[2].x + h[5].x) / 2, (h[2].y + h[5].y) / 2);
+function processFrame(now) {
+  const fr = S.frame;
+  const ls = S.handsLm.filter(isFrameL);
+  if (ls.length < 2) {
+    if (fr.since && now - (fr.lostAt ||= now) > 300) { fr.since = 0; fr.p = 0; fr.rect = null; }
+    if (!ls.length) fr.latched = false;
+    return;
+  }
+  fr.lostAt = 0;
+  if (fr.latched) { fr.p = 0; return; }
+  const a = frameCorner(ls[0]), b = frameCorner(ls[1]);
+  const r = { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) };
+  if (r.w < 80 || r.h < 50) { fr.since = 0; fr.p = 0; fr.rect = null; return; }
+  fr.rect = fr.rect ? { x: lerp(fr.rect.x, r.x, 0.3), y: lerp(fr.rect.y, r.y, 0.3), w: lerp(fr.rect.w, r.w, 0.3), h: lerp(fr.rect.h, r.h, 0.3) } : r;
+  if (!fr.since) { fr.since = now; endStroke(); sfx.pop?.(); }
+  fr.p = clamp((now - fr.since) / CFG.frameHold);
+  if (fr.p >= 1) { saveFrame(fr.rect, now); fr.since = 0; fr.p = 0; fr.latched = true; }
+}
+function saveFrame(r, now) {
+  const dpr = devicePixelRatio || 1;
+  const full = document.createElement("canvas"); full.width = art.width; full.height = art.height;
+  const f = full.getContext("2d");
+  if (FT.saveCam && video.videoWidth) {
+    // what you see: the mirrored camera picture with the drawing on top
+    const s = videoScale(), dw = video.videoWidth * s, dh = video.videoHeight * s;
+    f.save(); f.translate(full.width, 0); f.scale(-1, 1);
+    f.drawImage(video, (W - dw) / 2 * dpr, (H - dh) / 2 * dpr, dw * dpr, dh * dpr); f.restore();
+  } else { f.fillStyle = "#fff"; f.fillRect(0, 0, full.width, full.height); }
+  f.drawImage(art, 0, 0);
+  const out = document.createElement("canvas");
+  out.width = Math.max(1, Math.round(r.w * dpr)); out.height = Math.max(1, Math.round(r.h * dpr));
+  out.getContext("2d").drawImage(full, r.x * dpr, r.y * dpr, r.w * dpr, r.h * dpr, 0, 0, out.width, out.height);
+  S.gallery.push(out.toDataURL("image/png"));
+  S.frameFx = { r: { ...r }, t0: now };
+  for (let i = 0; i < 40; i++) {
+    const side = Math.random() * 4 | 0, t = Math.random();
+    const x = side < 2 ? r.x + t * r.w : side === 2 ? r.x : r.x + r.w, y = side >= 2 ? r.y + t * r.h : side === 0 ? r.y : r.y + r.h;
+    sparkles.push({ x, y, vx: (Math.random() - 0.5) * 2, vy: (Math.random() - 0.5) * 2, life: 1, s: 3 + Math.random() * 5, h: 265 + Math.random() * 40 });
+  }
+  sfx.shutter(); sfx.sparkle(); flash("done");
+  toast("🖼️ Your masterpiece has been saved to the gallery");
+  logEvent(`frame: saved image ${S.gallery.length} (${FT.saveCam ? "with camera" : "drawing only"})`);
+}
+function drawFrameHint(now) {
+  const fr = S.frame;
+  if (fr.rect && fr.since) {
+    const { x, y, w, h } = fr.rect, c = Math.min(28, w / 4, h / 4);
+    uctx.strokeStyle = "rgba(255,255,255,.95)"; uctx.lineWidth = 3; uctx.lineCap = "round";
+    uctx.setLineDash([7, 6]); uctx.strokeRect(x, y, w, h); uctx.setLineDash([]);
+    uctx.lineWidth = 5;
+    for (const [px, py, dx, dy] of [[x, y, 1, 1], [x + w, y, -1, 1], [x, y + h, 1, -1], [x + w, y + h, -1, -1]]) {
+      uctx.beginPath(); uctx.moveTo(px + dx * c, py); uctx.lineTo(px, py); uctx.lineTo(px, py + dy * c); uctx.stroke();
+    }
+    // progress along the top edge + seconds left
+    uctx.strokeStyle = "#9b5cff"; uctx.lineWidth = 5;
+    uctx.beginPath(); uctx.moveTo(x, y - 9); uctx.lineTo(x + w * fr.p, y - 9); uctx.stroke(); uctx.lineCap = "butt";
+    tag(x + w / 2, y + h + 18, `hold to save · ${Math.ceil((1 - fr.p) * CFG.frameHold / 1000)}`);
+  }
+  // after saving: a wiggly purple frame with sparkles around the saved part
+  const fx = S.frameFx;
+  if (fx) {
+    const k = (now - fx.t0) / 1800;
+    if (k > 1) { S.frameFx = null; return; }
+    const { x, y, w, h } = fx.r, pad = 10, seed = Math.floor(now / 110);
+    uctx.globalAlpha = 1 - k * k; uctx.strokeStyle = "#8b5cf6"; uctx.lineWidth = 4; uctx.lineJoin = "round";
+    uctx.beginPath();
+    const per = 2 * (w + h) + 8 * pad, n = Math.max(24, Math.round(per / 22));
+    for (let i = 0; i <= n; i++) {
+      let d = (i / n) * per, px, py;
+      const W2 = w + 2 * pad, H2 = h + 2 * pad;
+      if (d < W2) { px = x - pad + d; py = y - pad; }
+      else if ((d -= W2) < H2) { px = x + w + pad; py = y - pad + d; }
+      else if ((d -= H2) < W2) { px = x + w + pad - d; py = y + h + pad; }
+      else { d -= W2; px = x - pad; py = y + h + pad - d; }
+      const j = jit(i, seed, 3) * 4;
+      i ? uctx.lineTo(px + j, py - j) : uctx.moveTo(px + j, py - j);
+    }
+    uctx.closePath(); uctx.stroke(); uctx.globalAlpha = 1;
+  }
+}
+
+/* ============================================================ gallery on the masterpiece card */
+function fillGallery() {
+  const g = $("#gallery"), box = g.querySelector(".frames");
+  g.classList.toggle("hidden", !S.gallery.length);
+  $("#done").classList.toggle("has-gallery", S.gallery.length > 0);
+  box.innerHTML = S.gallery.map((u, i) => `<figure class="gold" style="--d:${(i % 3) * 0.4}s"><img src="${u}" alt="Saved picture ${i + 1}" />` +
+    `<i class="glit" style="left:8%;top:-6px"></i><i class="glit" style="right:-5px;top:40%;animation-delay:.5s"></i><i class="glit" style="left:45%;bottom:-6px;animation-delay:1s"></i></figure>`).join("");
+}
+// everything with the wiggly SVG filter boils (new seed every ~110 ms)
+let boilAt = 0, boilSeed = 1;
+function boilWiggle(now) {
+  if (now - boilAt < 110) return;
+  boilAt = now; boilSeed = (boilSeed % 3) + 1;
+  document.querySelectorAll("#wiggly feTurbulence").forEach((t) => t.setAttribute("seed", boilSeed));
+}
+
+/* ============================================================ help "?" — click with the mouse or hold your nose on it */
+function openHelp() { if (S.phase !== "drawing") return; endStroke(); S.phase = "help"; $("#help").classList.remove("hidden"); sfx.ping(); }
+function closeHelp() { if (S.phase !== "help") return; S.phase = "drawing"; $("#help").classList.add("hidden"); sfx.ping(); }
+// nose dwell on buttons marked data-nose (visible ones only)
+function processNoseButtons(now) {
+  const els = [...document.querySelectorAll("[data-nose]")].filter((e) => e.getClientRects().length && !e.closest(".hidden"));
+  let hit = null;
+  if (S.faceVisible) for (const e of els) {
+    const r = e.getBoundingClientRect(), pad = 12;
+    if (S.cursor.x > r.left - pad && S.cursor.x < r.right + pad && S.cursor.y > r.top - pad && S.cursor.y < r.bottom + pad) { hit = e; break; }
+  }
+  const nd = S.noseBtn;
+  if (hit !== nd.el) { nd.el?.style.setProperty("--dwell", 0); nd.el = hit; nd.since = now; }
+  nd.p = hit ? clamp((now - nd.since) / CFG.noseDwell) : 0;
+  if (hit) hit.style.setProperty("--dwell", nd.p);
+  if (hit && nd.p >= 1) { hit.style.setProperty("--dwell", 0); nd.el = null; hit.click(); }
+  const dot = $("#nose-dot");
+  dot.classList.toggle("show", S.phase === "help" && S.faceVisible);
+  if (S.phase === "help") { dot.style.left = S.cursor.x + "px"; dot.style.top = S.cursor.y + "px"; }
+}
+
 /* ============================================================ main per-frame */
 function process(det, now) {
   S.handsLm = det.hands; S.fps = det.fps;
   const fi = processFace(det, now);
   if (S.phase === "done") { processUiPointer(now); return; }
+  if (S.phase === "help") { processNoseButtons(now); return; }
   if (S.phase !== "drawing") return;
+  if (FT.helpBtn) processNoseButtons(now);
+  if (S.g67.until) { endStroke(); S.drawing = false; return; }
+  if (FT.died67) process67(now);
+  if (FT.saveDraw || FT.saveCam) processFrame(now); else { S.frame.p = 0; S.frame.since = 0; S.frame.rect = null; }
   processTap(fi, now);
   if (FT.wipe) processPalm(now); else if (S.palm.on) endPalm(true);
   if (FT.push) processPush(now); else { S.push.p = 0; S.push.seen = false; S.push.x0 = null; }
@@ -1072,7 +1517,7 @@ function process(det, now) {
     S.picker.active = false; updateScratch(now); return;
   }
 
-  if ((FT.color || FT.texture) && !S.palm.on) processPicker(fi, now); else S.picker.active = false;
+  if ((FT.color || FT.texture) && !S.palm.on && !S.frame.since) processPicker(fi, now); else S.picker.active = false;
   processTongue(now);
   if (FT.eat) processEat(now); else if (S.tool === "eraser") setTool("pen");
   if (FT.wink) processWink(now);
@@ -1081,12 +1526,15 @@ function process(det, now) {
   const mouthDraws = FT.mouthDraw ? processMouthDraw(now) : false;
   const penWants = (FT.tapDraw && S.penOn) || mouthDraws;
   const paused = S.picker.active || S.tongue.out || S.push.seen || S.submit.p > 0 || S.cover.black || S.blow.p > 0 ||
-    (FT.tapDraw && S.handNear);
+    S.frame.since > 0 || S.noseBtn.p > 0 ||
+    ((FT.tapDraw || FT.tapFillBorder || FT.tapFillRandom) && S.handNear);
   S.drawing = S.tool === "pen" && penWants && !paused;
   // 1a: same "pen on" sound as the nose tap when the mouth starts a stroke
   if (FT.mouthDraw && S.drawing && !S.wasDrawing && now - S.lastPing > 500) { sfx.ping(); S.lastPing = now; }
   S.wasDrawing = S.drawing;
-  if (S.drawing) addPoint(S.cursor.x, S.cursor.y, S.width, now);
+  // distance changed a lot during a stroke → the next part becomes its own stroke with the new transparency
+  if (stroke && FT.depthAlpha && Math.abs((stroke.alpha ?? 1) - S.depth.alpha) > 0.12) endStroke();
+  if (S.drawing) { S.lastDrawAt = now; addPoint(S.cursor.x, S.cursor.y, S.width, now); }
   else endStroke();
   updateScratch(now);
   if (S.tool === "eraser" && !paused && now - S.eraserSince > CFG.eraserGrace) processBite(); else S.bite.open = false;
@@ -1101,12 +1549,14 @@ function closeWelcome() {
   S.needsSwitch = true;
 }
 // every test round starts with all functions off (the tool icon is a display option and stays)
-function allOff() { for (const k of Object.keys(FT)) if (k !== "toolIcon") FT[k] = false; featureChanged(); }
+function allOff() { for (const k of Object.keys(FT)) if (!DISPLAY.includes(k)) FT[k] = false; featureChanged(); }
 
 /* ============================================================ rendering */
 function render(now = performance.now()) {
   frameNow = now;
   let redraw = updateRainbowFade();
+  if (updateHeat()) redraw = true;
+  boilWiggle(now);
   if (S.magic.on && now - S.magic.frameAt > CFG.wiggleFrameMs) { S.magic.frameAt = now; S.magic.frame = (S.magic.frame + 1) % 3; redraw = true; }
   if (redraw) redrawAll();
   uctx.clearRect(0, 0, W, H);
@@ -1119,6 +1569,8 @@ function render(now = performance.now()) {
   drawConfetti();
 
   if (S.faceVisible && FT.wink && S.wink.idx >= 0) drawAccessory(ACCESSORIES[S.wink.idx]);
+  if (stroke && isLayered(stroke) && !stroke.tex) drawLayer(uctx, stroke);   // see-through stroke while drawing
+  if (FT.middle) drawPixelatedFingers();
   drawTracking();
   if (FT.p2) drawPlayerTwo();
   if (S.phase === "drawing" && S.faceVisible) {
@@ -1133,6 +1585,8 @@ function render(now = performance.now()) {
     if (S.picker.active) drawPicker();
     if (S.cover.p > 0 && !S.cover.black && S.eyes) drawCoverHint();
     if (S.submit.p > 0 || S.submit.half) drawSubmitHint();
+    drawFrameHint(now);
+    if (S.g67.p > 0.3 && !S.g67.until) { const c = { x: W / 2, y: H * 0.18 }; ring(c.x, c.y, 18, S.g67.p, "#c1121f"); }
   }
   if (S.phase === "done" && S.uiPtr.pos) drawUiPointer();
   drawLockFx(now);
@@ -1143,7 +1597,7 @@ function drawPenCursor(x, y, now) {
   uctx.lineWidth = 1.5;
   const ready = FT.tapDraw && S.penOn;
   if (S.drawing || ready) {
-    uctx.globalAlpha = S.drawing ? 1 : 0.45;
+    uctx.globalAlpha = (S.drawing ? 1 : 0.45) * (FT.depthAlpha ? S.depth.alpha : 1);
     if (S.texture) uctx.fillStyle = uctx.createPattern(S.texture.canvas, "repeat");
     else uctx.fillStyle = rainbow ? `hsl(${hue % 360} 92% 56%)` : S.color.hex;
     uctx.beginPath(); uctx.arc(x, y, r, 0, Math.PI * 2); uctx.fill();
@@ -1231,19 +1685,26 @@ function drawPicker() {
   uctx.setLineDash([2, 3]); uctx.strokeStyle = "rgba(255,255,255,.9)"; uctx.lineWidth = 2;
   uctx.beginPath(); uctx.moveTo(tip.x, tip.y); uctx.lineTo(pos.x, pos.y); uctx.stroke(); uctx.setLineDash([]);
   if (FT.texture) {
-    const s = box * (video.videoWidth || 1280) * videoScale();
+    const s = (S.picker.side || box * (video.videoWidth || 1280)) * videoScale();
     uctx.strokeStyle = latched ? "#2e9e46" : "#fff"; uctx.lineWidth = 2.5; uctx.setLineDash(latched ? [] : [6, 4]);
     uctx.strokeRect(pos.x - s / 2, pos.y - s / 2, s, s); uctx.setLineDash([]);
     ring(pos.x, pos.y - s / 2 - 16, 9, p, latched ? "#2e9e46" : "#fff");
     if (latched) tag(pos.x, pos.y + s / 2 + 16, "✓ texture locked in", "rgba(46,158,70,.9)");
-    else tag(pos.x, pos.y + s / 2 + 16, "open mouth = bigger area");
+    else tag(pos.x, pos.y + s / 2 + 16, "flat hand · open mouth = bigger area");
     return;
   }
+  // the dashed circle = the area that is averaged (open your mouth = bigger)
+  const rr = Math.max(14, S.picker.rScreen || 14);
+  if (rr > 16) { uctx.setLineDash([5, 4]); uctx.strokeStyle = "rgba(255,255,255,.9)"; uctx.lineWidth = 2;
+    uctx.beginPath(); uctx.arc(pos.x, pos.y, rr, 0, Math.PI * 2); uctx.stroke(); uctx.setLineDash([]); }
   uctx.fillStyle = latched ? S.color.hex : rgbHex(rgb); uctx.beginPath(); uctx.arc(pos.x, pos.y, 14, 0, Math.PI * 2); uctx.fill();
   uctx.strokeStyle = "#fff"; uctx.lineWidth = 3; uctx.stroke();
   uctx.lineWidth = 4; uctx.lineCap = "round"; uctx.strokeStyle = latched ? "#2e9e46" : "#fff";
-  uctx.beginPath(); uctx.arc(pos.x, pos.y, 21, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * p); uctx.stroke(); uctx.lineCap = "butt";
-  if (latched) tag(pos.x, pos.y + 36, "✓ locked in", "rgba(46,158,70,.9)");
+  const pr = Math.max(21, rr + 7);
+  uctx.beginPath(); uctx.arc(pos.x, pos.y, pr, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * p); uctx.stroke(); uctx.lineCap = "butt";
+  if (latched) tag(pos.x, pos.y + pr + 15, "✓ locked in", "rgba(46,158,70,.9)");
+  else if (S.picker.fromArt) tag(pos.x, pos.y + pr + 15, "color from your drawing");
+  else tag(pos.x, pos.y + pr + 15, S.picker.isWhite ? "white · open mouth = bigger area" : "open mouth = bigger area");
 }
 function drawLockFx(now) {
   const L = S.lockFx; if (!L) return;
@@ -1506,7 +1967,7 @@ function updatePanel() {
     else if (S.tongue.out) txt = S.tongue.clearP > 0.02 ? "👅 Tongue out — keep it out to clear all" : S.tongue.filled ? "🪣 Filled!" : "👅 Tongue out";
     else if (S.picker.active) txt = S.picker.latched ? (FT.texture ? "🖼️ Texture locked in ✓" : "🎨 Color locked in ✓") : FT.texture ? "🖼️ Picking a texture…" : "🎨 Picking a color…";
     else if (S.drawing) txt = now < S.rainbowUntil ? "🌈 Rainbow drawing!" : S.texture ? "🖼️ Drawing with your texture" : `✏️ Drawing · width ${Math.round(S.width)}`;
-    else if (!FT.tapDraw && !FT.mouthDraw) txt = "Switch on 1a or 1b to draw";
+    else if (!FT.tapDraw && !FT.mouthDraw) txt = S.view === "all" ? "Switch on 1a or 1b to draw" : "Switch on 1 · Open your mouth to draw";
     else if (FT.mouthDraw && S.mouthDraw.talking) txt = "🗣️ Talking — pen paused";
     else if (FT.tapDraw) txt = S.penOn ? "✏️ Pen ON (paused)" : "👃 Tap your nose to draw";
     else txt = "👄 Open your mouth to draw";
@@ -1517,7 +1978,7 @@ function updatePanel() {
   swatch.style.background = S.texture ? `url(${S.texture.url}) center/cover` : S.color.hex;
   $("#lab-color-hex").textContent = S.texture ? "Texture from your room" : S.color.hex === BLACK.hex ? "Black (default)" : S.color.hex;
   $("#lab-color-state").classList.toggle("hidden", S.color.hex === BLACK.hex && !S.texture);
-  const keys = Object.keys(FT).filter((k) => k !== "toolIcon");
+  const keys = Object.keys(FT).filter((k) => !DISPLAY.includes(k) && (S.view === "all" || !isExtra(k)));
   $("#lab-count").textContent = `${keys.filter((k) => FT[k]).length} of ${keys.length} on`;
 }
 
@@ -1539,6 +2000,9 @@ const METERS = [
   ["magic", () => Math.min(S.magic.e[0], S.magic.e[1]) * 10, CFG.magicThr * 10],
   ["submit", () => S.submit.p, 1],
   ["pick", () => S.picker.p, 1],
+  ["67 turns", () => S.g67.flips.length / CFG.g67Flips, 1],
+  ["distance", () => S.depth.ratio ?? 1, 1],
+  ["alpha", () => S.depth.alpha ?? 1, null],
   ["fps/60", () => (S.fps ?? 0) / 60, 20 / 60],
 ];
 function buildMeters() {
@@ -1562,12 +2026,27 @@ const NAMES = {
   submitOne: "6a · One thumb up", submitTwo: "6b · Two thumbs up", submitOk: "6c · OK sign",
   soundPlay: "Sound a · Playful notes", soundScratch: "Sound b · Pencil scratch",
   wink: "😉 Wink", smile: "🌈 Toothy smile", p2: "💞 Player two", wiggle: "✨ Wiggle magic",
-  texture: "🖼️ Texture brush", toolIcon: "Tool icon next to the pen",
+  texture: "🖼️ Texture brush", toolIcon: "Tool icon next to the pen", toolbar: "Toolbar at the bottom",
+  saveDraw: "8a · Frame: drawing only", saveCam: "8b · Frame: drawing + camera",
+  middle: "🖕 Middle finger → pixels", heatLow: "🔥 Hot strokes a · gentle", heatMid: "🔥 Hot strokes b · medium", heatHigh: "🔥 Hot strokes c · sensitive",
+  died67: "💀 67 → You died", helpBtn: "Help button (?)",
+  tapFillBorder: "3b · Tap nose to fill (outline color)", tapFillRandom: "3c · Tap nose to fill (random color)",
+  pixelBrush: "🟪 Pixel brush", depthAlpha: "📏 Distance = transparency",
 };
+// shorter names in the "current controls" view (numbered 1–6)
+const NAMES_CUR = { mouthDraw: "1 · Open your mouth", color: "2 · Point at your room", eat: "3 · Eat your drawing",
+  coverEyes: "4 · Cover your eyes", submitTwo: "5 · Two thumbs up", blow: "6 · Blow", soundPlay: "Sound · Playful notes",
+  saveDraw: "7a · Frame: drawing only", saveCam: "7b · Frame: drawing + camera" };
+const nameOf = (k) => (S.view !== "all" && NAMES_CUR[k]) || NAMES[k];
 const groupOf = (k) => Object.values(GROUPS).find((g) => g.includes(k));
-function saveFeatures() { try { localStorage.setItem(STORE_KEY, JSON.stringify({ toolIcon: FT.toolIcon })); } catch {} }
+const groupsOf = (k) => Object.values(GROUPS).filter((g) => g.includes(k));
+function saveFeatures() { try { localStorage.setItem(STORE_KEY, JSON.stringify({ toolIcon: FT.toolIcon, toolbar: FT.toolbar, helpBtn: FT.helpBtn, view: S.view })); } catch {} }
 function syncPanel() {
-  document.querySelectorAll("#lab input[type=checkbox]").forEach((c) => (c.checked = !!FT[c.name]));
+  document.querySelectorAll("#lab input[type=checkbox][name]").forEach((c) => (c.checked = !!FT[c.name]));
+  $("#lab").classList.toggle("view-current", S.view !== "all");
+  $("#view-all").checked = S.view === "all";
+  $("#toolbar").classList.toggle("bar-off", !FT.toolbar);
+  $("#help-btn").classList.toggle("hidden", !FT.helpBtn);
   $("#pen-hint").textContent = FT.tapDraw ? "Tap nose" : FT.mouthDraw ? "Open mouth" : "off";
   $("#eraser-hint").textContent = FT.eat ? "Eat" : FT.wipe ? "Palm" : "off";
   $("#clear-hint").textContent = FT.tongueClear ? "Tongue 3 s" : FT.push ? "Push away" : FT.coverEyes ? "Cover eyes" : "off";
@@ -1588,6 +2067,9 @@ function featureChanged() {
   if (!FT.smile) S.rainbowUntil = 0;
   if (!FT.wiggle && S.magic.on) { S.magic.on = false; redrawAll(); }
   if (!FT.texture) S.texture = null;
+  if (FT.depthAlpha && !S.depth.on) { S.depth.base = null; S.depth.samples = []; S.depth.alpha = 1; S.depth.ratio = 1; }
+  S.depth.on = FT.depthAlpha;
+  if (!FT.helpBtn && S.phase === "help") closeHelp();
   if (!FT.soundScratch) scratch(0);
   S.mouthDraw.quick = [];
   syncPanel(); saveFeatures();
@@ -1595,36 +2077,54 @@ function featureChanged() {
 // switching one variant on switches the others of the same control off
 function setFeature(k, on) {
   FT[k] = on;
-  if (on && k !== "toolIcon") S.needsSwitch = false;
+  if (on && !DISPLAY.includes(k)) S.needsSwitch = false;
   let note2 = "";
-  if (on) {
-    const g = groupOf(k);
-    if (g) g.forEach((o) => { if (o !== k && FT[o]) { FT[o] = false; note2 = ` (${NAMES[o]} off)`; } });
-  }
+  if (on) for (const g of groupsOf(k)) g.forEach((o) => { if (o !== k && FT[o]) { FT[o] = false; note2 = ` (${nameOf(o)} off)`; } });
   featureChanged();
   return note2;
 }
 try {
   const s = JSON.parse(localStorage.getItem(STORE_KEY) || "{}");
   if ("toolIcon" in s) FT.toolIcon = !!s.toolIcon;
+  if ("toolbar" in s) FT.toolbar = !!s.toolbar;
+  if ("helpBtn" in s) FT.helpBtn = !!s.helpBtn;
+  S.view = s.view === "all" ? "all" : "current";
   for (const g of Object.values(GROUPS)) { let seen = false; for (const k of g) { if (FT[k] && seen) FT[k] = false; if (FT[k]) seen = true; } }
 } catch {}
 syncPanel();
-document.querySelectorAll("#lab input[type=checkbox]").forEach((inp) => inp.addEventListener("change", (e) => {
+document.querySelectorAll("#lab input[type=checkbox][name]").forEach((inp) => inp.addEventListener("change", (e) => {
   const el = e.target, extra = setFeature(el.name, el.checked);
   el.blur();
-  toast(`${el.checked ? "✅" : "⬜️"} ${NAMES[el.name]} ${el.checked ? "on" : "off"}${extra}`);
+  toast(`${el.checked ? "✅" : "⬜️"} ${nameOf(el.name)} ${el.checked ? "on" : "off"}${extra}`);
 }));
+// current controls ↔ show all: hidden variants are switched off when they disappear
+function setView(v) {
+  S.view = v;
+  if (v !== "all") for (const k of Object.keys(FT)) if (isExtra(k)) FT[k] = false;
+  featureChanged();
+}
+$("#view-all").addEventListener("change", (e) => {
+  setView(e.target.checked ? "all" : "current"); e.target.blur();
+  toast(S.view === "all" ? "🧪 Show all — every variant is back" : "⭐ Current controls — only what your group picked");
+});
 $("#lab-all-on").addEventListener("click", (e) => {
-  for (const k of Object.keys(FT)) FT[k] = !groupOf(k) || groupOf(k)[0] === k;   // first variant of each control
-  S.needsSwitch = false; featureChanged(); e.currentTarget.blur(); toast("✅ All on (first variant of each control)");
+  const cur = S.view !== "all";
+  for (const k of Object.keys(FT)) {
+    if (DISPLAY.includes(k)) continue;
+    if (cur) FT[k] = CURRENT.includes(k) && k !== "texture";                     // texture and color share one slot
+    else FT[k] = groupsOf(k).every((g) => g[0] === k);                          // first variant of each control
+  }
+  fixGroups();
+  S.needsSwitch = false; featureChanged(); e.currentTarget.blur(); toast(cur ? "✅ All current controls on" : "✅ All on (first variant of each control)");
 });
 $("#lab-all-off").addEventListener("click", (e) => {
-  for (const k of Object.keys(FT)) if (k !== "toolIcon") FT[k] = false;
+  for (const k of Object.keys(FT)) if (!DISPLAY.includes(k)) FT[k] = false;
   featureChanged(); e.currentTarget.blur(); toast("⬜️ All off");
 });
 $("#lab-toggle").addEventListener("click", (e) => { $("#lab").classList.toggle("min"); e.currentTarget.blur(); });
 $("#welcome-btn").addEventListener("click", closeWelcome);
+$("#help-btn").addEventListener("click", (e) => { e.currentTarget.blur(); openHelp(); });
+$("#help-close").addEventListener("click", (e) => { e.currentTarget.blur(); closeHelp(); });
 $("#again-btn").addEventListener("click", drawAgain);
 
 addEventListener("keydown", (e) => {
@@ -1634,6 +2134,7 @@ addEventListener("keydown", (e) => {
   if (k === "t") $("#lab").classList.toggle("min");
   if (S.phase === "intro") { if (k === " " || k === "enter") { e.preventDefault(); closeWelcome(); } return; }
   if (S.phase === "done") { if (k === " " || k === "enter") { e.preventDefault(); drawAgain(); } return; }
+  if (S.phase === "help") { if (k === "escape" || k === "enter") closeHelp(); return; }
   if (k === " ") { e.preventDefault(); onNoseTouch(); }
   if (k === "e") setTool(S.tool === "pen" ? "eraser" : "pen");
   if (k === "f") floodFill(S.cursor.x, S.cursor.y);
@@ -1648,7 +2149,7 @@ addEventListener("keydown", (e) => {
 addEventListener("resize", resize);
 
 /* ============================================================ boot */
-window.noseLab = { S, CFG, actions, floodFill, activeTool, setFeature, sparkles };   // for testing in the browser console
+window.noseLab = { S, CFG, actions, floodFill, activeTool, setFeature, sparkles, hotStrokes };   // for testing in the browser console
 let detect = null;
 async function start() {
   const st = $("#intro-status"), retry = $("#start-btn"), go = $("#welcome-btn");

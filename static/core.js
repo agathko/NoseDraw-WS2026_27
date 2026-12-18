@@ -226,5 +226,9 @@ export const sfx = {
   // flying glitter / little stars: a few random high, soft pings
   glitter: () => { for (let i = 0; i < 3; i++) tone(2600 + Math.random() * 2600, 0.12, { vol: 0.025, type: i % 2 ? "triangle" : "sine", delay: i * 0.035 }); },
   blackout: () => tone(320, 0.45, { vol: 0.09, to: 80 }),
+  crackle: () => { noise(0.05, 0.05, 2600 + Math.random() * 1800); if (Math.random() < 0.4) noise(0.03, 0.04, 4200); },
+  died: () => { tone(110, 2.2, { vol: 0.2, type: "sawtooth", to: 40 }); tone(55, 2.6, { vol: 0.22, to: 30 }); noise(0.9, 0.12, 300); },
+  shutter: () => { noise(0.04, 0.25, 3500); noise(0.05, 0.2, 1800); },
+  pop: () => tone(660, 0.08, { vol: 0.08, to: 990, type: "triangle" }),
   fanfare: () => [523, 659, 784, 1046, 784, 1046].forEach((f, i) => tone(f, 0.28, { vol: 0.15, type: "triangle", delay: i * 0.13 })),
 };
