@@ -4,7 +4,7 @@
 import {
   clamp, lerp, rgbHex, OneEuro, startCamera, loadTrackers, makeDetector,
   indexExtended, isPointing, isThumbUp, pickerSample, audioInit, sfx, note, scratch,
-} from "./core.js";
+} from "./core.js?v=5";
 
 /* ============================================================
    TUNING — every threshold lives here (meters in the D panel)
